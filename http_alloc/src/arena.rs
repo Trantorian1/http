@@ -1,4 +1,4 @@
-//! Fixed-size arena bump allocator. Supports in-place growth for collections.
+//! Fixed-size arena bump allocator. Supports in-place growth and shrinking of collections.
 //!
 //! # Example
 //!
@@ -40,11 +40,30 @@ use allocator_api2::alloc::Allocator;
 
 /// A fixed-size arena allocator.
 ///
+/// # Allocation strategy
+///
+/// Allocation only takes place once at initialization by creating a fixed-size array of backing
+/// bytes which is then used by subsequent calls to [`allocate`]. Memory usage never grows at
+/// runtime, meaning allocation can fail if no space is left in the arena.
+///
+/// Each new segment returned by the allocator follows the pattern:
+///
+/// ```text
+/// ┌───────┬────────────────────────────────┬─────────┐
+/// │...│ptr│align│allocated memory│align│ptr│align│...│
+/// └───────┴────────────────────────────────┴─────────┘
+///         └────────[Arena::alocate]────────┘
+/// ```
+///
+/// Where `align` is extra padding required for memory alignment, `allocated memory` is the memory
+/// segment being returned, and `ptr` is a pointer to the previous head of the arena. This way, the
+/// arena is able to reference previously allocated elements for in-place optimizations.
+///
 /// # In-place growth
 ///
-/// As long as the memory block being extend is at the head of the arena, it will be grown in-place.
-/// This is particularly useful for collections like `Vec`, which would otherwise pollute the arena
-/// with copies of their contents on each subsequent growth.
+/// As long as the memory block being extended is at the head of the arena, it will be grown
+/// in-place instead of re-allocating. This is particularly useful for collections like `Vec`, which
+/// would otherwise pollute the arena with copies of their contents on each subsequent growth.
 ///
 /// ```rust
 /// # #[cfg(feature = "nightly")]
@@ -75,8 +94,8 @@ use allocator_api2::alloc::Allocator;
 /// assert_eq!(vec.capacity(), 4);
 /// let ptr = vec.as_ptr();
 ///
-/// // Now that `vec` has reached capacity it will try and grow to fit new
-/// // elements.
+/// // Now that `vec` has reached capacity it will try and grow so as to fit
+/// // new elements.
 /// vec.push('e');
 /// vec.push('f');
 /// vec.push('g');
@@ -85,11 +104,61 @@ use allocator_api2::alloc::Allocator;
 /// // Capacity doubles on each re-allocation.
 /// assert_eq!(vec.capacity(), 8);
 ///
-/// // Because `vec` was at the head of the arena it could be grown it place,
-/// // meaning the address to its inner buffer didn't change and its contents
-/// // weren't copied
+/// // Since `vec` was at the head of the arena it could be grown in-place,
+/// // meaning that the address to its inner buffer didn't change and its
+/// // contents didn't have to be copied over to a new location.
 /// assert_eq!(vec.as_ptr(), ptr);
+/// assert_eq!(vec, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
 /// ```
+///
+/// # In-place shrinking
+///
+/// Similarly to how growth is handled, shrinking will be done in-place if the memory block being
+/// shrunk is at the head of the arena.
+///
+/// ```rust
+/// # #[cfg(feature = "nightly")]
+/// # use std::alloc::AllocError;
+/// # #[cfg(feature = "nightly")]
+/// # use std::alloc::Allocator;
+/// # #[cfg(feature = "nightly")]
+/// # use std::vec::Vec;
+/// #
+/// # #[cfg(not(feature = "nightly"))]
+/// # use allocator_api2::alloc::AllocError;
+/// # #[cfg(not(feature = "nightly"))]
+/// # use allocator_api2::alloc::Allocator;
+/// # #[cfg(not(feature = "nightly"))]
+/// # use allocator_api2::vec::Vec;
+/// #
+/// use http_alloc::arena::Arena;
+///
+/// let arena = Arena::new(std::mem::size_of::<char>() * 4).unwrap();
+/// let mut vec = Vec::with_capacity_in(8, arena);
+///
+/// // Vec has already allocated enough space for 8 elements due to the use of
+/// // `with_capacity_in`.
+/// assert_eq!(vec.capacity(), 8);
+/// let ptr = vec.as_ptr();
+///
+/// vec.push('a');
+/// vec.push('b');
+/// vec.push('c');
+/// vec.push('d');
+///
+/// // Only 4 elements have been pushed, `vec` will now shrink its capacity down
+/// // to 4.
+/// vec.shrink_to_fit();
+/// assert_eq!(vec.capacity(), 4);
+///
+/// // Since `vec` was at the head of the arena it could be shrunk in-place,
+/// // meaning that the address to its inner buffer didn't change and its
+/// // contents didn't have to be copied over to a new location.
+/// assert_eq!(vec.as_ptr(), ptr);
+/// assert_eq!(vec, ['a', 'b', 'c', 'd']);
+/// ```
+///
+/// [`allocate`]: Self::allocate
 pub struct Arena {
     alloc: region::Allocation,
     head: std::cell::Cell<std::ptr::NonNull<u8>>,
@@ -158,8 +227,8 @@ impl Arena {
     }
 }
 
-/// SAFETY: Arena's memory is already allocated up-front and is checked for alignment and overflow
-/// before being returned.
+// SAFETY: Arena's memory is already allocated up-front and is checked for alignment and overflow
+// before being returned.
 unsafe impl Allocator for Arena {
     fn allocate(
         &self,
@@ -187,8 +256,8 @@ unsafe impl Allocator for Arena {
             return Err(AllocError);
         }
 
-        // SAFETY: size_start is ensured to be aligned before the write and the above check ensure
-        // it lies withing allocated memory.
+        // SAFETY: size_start is ensured to be aligned before the write and the above check
+        // guarantees it lies withing allocated memory.
         unsafe { size_start.cast::<usize>().write(head) };
 
         debug_assert!(self.alloc.as_range().contains(&alloc_start.addr().get()));
@@ -233,8 +302,8 @@ unsafe impl Allocator for Arena {
 
         debug_assert!(len_old <= len_new);
 
-        // `head_prev` is a pointer to the previous head of the arena. To that needs to be added the
-        // offset which was necessary to have written `ptr_prev` in the first place.
+        // `head_prev` is a pointer to the previous head of the arena. This needs to be offset to
+        // take into account alignment.
         let head_prev = self.head_prev();
         let alloc_align = head_prev.align_offset(layout_old.align());
         let alloc_start = head_prev.addr().get().checked_add(alloc_align).unwrap_or(0);
@@ -249,7 +318,7 @@ unsafe impl Allocator for Arena {
 
             debug_assert!(self.alloc.as_range().contains(&head));
 
-            let Some(alloc_stop) = head.checked_add(len_new - len_old) else {
+            let Some(alloc_stop) = alloc_start.checked_add(len_new) else {
                 return Err(AllocError);
             };
 
@@ -263,7 +332,7 @@ unsafe impl Allocator for Arena {
             }
 
             // SAFETY: size_start is ensured to be aligned before the write and the above check
-            // ensure it lies withing allocated memory.
+            // guarantees it lies withing allocated memory.
             unsafe { size_start.cast::<usize>().write(head_prev.addr().get()) };
 
             debug_assert!(self.alloc.as_range().contains(&alloc_stop));
@@ -285,6 +354,98 @@ unsafe impl Allocator for Arena {
                 let src = ptr_prev.as_ptr();
                 let dst = ptr_new.cast().as_ptr();
                 let count = layout_old.size();
+
+                std::ptr::copy_nonoverlapping(src, dst, count);
+            }
+
+            Ok(ptr_new)
+        }
+    }
+
+    unsafe fn grow_zeroed(
+        &self,
+        ptr: std::ptr::NonNull<u8>,
+        old_layout: std::alloc::Layout,
+        new_layout: std::alloc::Layout,
+    ) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
+        // SAFETY: `grow_zeroed` has the same safety guarantees as `grow`.
+        let ptr_new = unsafe { self.grow(ptr, old_layout, new_layout)? };
+
+        // SAFETY: `grow` returns a valid memory block.
+        unsafe { ptr_new.cast::<u8>().as_ptr().write_bytes(0, ptr_new.len()) };
+
+        Ok(ptr_new)
+    }
+
+    unsafe fn shrink(
+        &self,
+        ptr_prev: std::ptr::NonNull<u8>,
+        layout_old: std::alloc::Layout,
+        layout_new: std::alloc::Layout,
+    ) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
+        debug_assert!(self.alloc.as_range().contains(&ptr_prev.addr().get()));
+
+        let len_old = layout_old.size();
+        let len_new = layout_new.size();
+
+        debug_assert!(len_old >= len_new);
+
+        // `head_prev` is a pointer to the previous head of the arena. This needs to be offset to
+        // take into account alignment.
+        let head_prev = self.head_prev();
+        let alloc_align = head_prev.align_offset(layout_old.align());
+        let alloc_start = head_prev.addr().get().checked_add(alloc_align).unwrap_or(0);
+
+        if alloc_start == ptr_prev.addr().get() && layout_old.align() == layout_new.align() {
+            let cell = self.head.get();
+            let ptr = cell.as_ptr();
+            let head = ptr.addr();
+
+            debug_assert!(self.alloc.as_range().contains(&head));
+
+            // SAFETY: there is not need to check for overflow since len_new <= len_old, and
+            // `alloc_start + len_old` was already ensured not to overflow during allocation.
+            let alloc_stop = alloc_start + len_new;
+            let layout_size = std::alloc::Layout::new::<usize>();
+
+            let Align {
+                start: size_start,
+                stop: size_stop,
+            } = Align::new(ptr, alloc_stop, layout_size)?;
+
+            if !self.alloc.as_range().contains(&size_stop.addr().get()) {
+                return Err(AllocError);
+            }
+
+            // SAFETY: size_start is ensured to be aligned before the write and the above check
+            // guarantees it lies withing allocated memory.
+            unsafe { size_start.cast::<usize>().write(head_prev.addr().get()) };
+
+            debug_assert!(self.alloc.as_range().contains(&alloc_start));
+            debug_assert!(self.alloc.as_range().contains(&alloc_stop));
+            debug_assert!(self.alloc.as_range().contains(&size_start.addr().get()));
+            debug_assert!(self.alloc.as_range().contains(&size_stop.addr().get()));
+
+            self.head.set(size_stop);
+
+            // SAFETY: `alloc_start` has the same address as `ptr_prev`, which points to a previously
+            // successful allocation and therefore cannot be null.
+            let head_new = unsafe { std::ptr::NonNull::new_unchecked(ptr.with_addr(alloc_start)) };
+
+            let len = layout_new.size();
+            Ok(std::ptr::NonNull::slice_from_raw_parts(head_new, len))
+        } else {
+            let ptr_new = self.allocate(layout_new)?;
+
+            // SAFETY: because `new_layout.size()` must be lower than or equal to
+            // `old_layout.size()`, both the old and new memory allocation are valid for reads and
+            // writes for `new_layout.size()` bytes. Also, because the old allocation wasn't yet
+            // deallocated, it cannot overlap `new_ptr`. Thus, the call to `copy_nonoverlapping` is
+            // safe. The safety contract for `dealloc` must be upheld by the caller.
+            unsafe {
+                let src = ptr_prev.as_ptr();
+                let dst = ptr_new.as_ptr().cast();
+                let count = layout_new.size();
 
                 std::ptr::copy_nonoverlapping(src, dst, count);
             }
@@ -366,7 +527,7 @@ mod test {
 
     /// The arena implements in-place growth for collections at the head of allocated memory.
     #[test]
-    fn alloc_collection_grow_in_place_success() {
+    fn alloc_collection_grow_in_place_succeed() {
         let arena = Arena::new(64).unwrap();
         let mut vec = Vec::new_in(arena);
 
@@ -397,9 +558,10 @@ mod test {
 
         assert_eq!(vec.capacity(), 8);
         assert_eq!(ptr_prev, ptr_new);
+        assert_eq!(vec, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
     }
 
-    /// In-place growth fails for collections which are NOT at the head of the arena.
+    /// in-place growth fails for collections which are NOT at the head of the arena.
     #[test]
     fn alloc_collection_grow_in_place_fail() {
         let arena = Arena::new(64).unwrap();
@@ -436,6 +598,7 @@ mod test {
 
         assert_eq!(vec.capacity(), 8);
         assert_ne!(ptr_prev, ptr_new);
+        assert_eq!(vec, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
     }
 
     /// A previous collection can still be grown in-place after the head of the arena has been freed.
@@ -453,7 +616,7 @@ mod test {
 
         let ptr_prev_1 = vec_1.as_ptr();
 
-        // `vec_2` takes the head of the arena
+        // `vec_2` takes ownership of the head of the arena
         {
             let mut vec_2 = Vec::new_in(&arena);
 
@@ -477,6 +640,7 @@ mod test {
 
             assert_eq!(vec_2.capacity(), 8);
             assert_eq!(ptr_prev_2, ptr_new_2);
+            assert_eq!(vec_2, [1, 2, 3, 4, 5, 6, 7, 8]);
         }
         // `vec_2` is freed, resetting the head of the arena to `vec_1`
 
@@ -491,6 +655,117 @@ mod test {
 
         assert_eq!(vec_1.capacity(), 8);
         assert_eq!(ptr_prev_1, ptr_new_1);
+        assert_eq!(vec_1, ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']);
+    }
+
+    #[test]
+    fn alloc_collection_shrink_in_place_succeed() {
+        let arena = Arena::new(64).unwrap();
+        let mut vec = Vec::with_capacity_in(8, &arena);
+
+        assert_eq!(vec.capacity(), 8);
+
+        // Vec has already allocated memory due to `with_capacity`
+
+        let ptr_prev = vec.as_ptr();
+
+        vec.push('a');
+        vec.push('b');
+        vec.push('c');
+        vec.push('d');
+
+        // Only 4 element have been pushed, next the vector should shrink down to a capacity of 8.
+
+        vec.shrink_to_fit();
+
+        // Because of head-allocation optimization, the vector's backing pointer should not have
+        // changed as a result of shrinking in-place.
+
+        let ptr_new = vec.as_ptr();
+
+        assert_eq!(vec.capacity(), 4);
+        assert_eq!(ptr_prev, ptr_new);
+        assert_eq!(vec, ['a', 'b', 'c', 'd']);
+    }
+
+    #[test]
+    fn alloc_collection_shrink_in_place_fail() {
+        let arena = Arena::new(64).unwrap();
+        let mut vec = Vec::with_capacity_in(8, &arena);
+
+        assert_eq!(vec.capacity(), 8);
+
+        // Vec has already allocated memory due to `with_capacity`
+
+        let ptr_prev = vec.as_ptr();
+
+        vec.push('a');
+        vec.push('b');
+        vec.push('c');
+        vec.push('d');
+
+        // Box allocation at the head of the arena, now the vector will not be able to shrink
+        // in-place.
+        let _box = Box::new_in(42, &arena);
+
+        // Only 4 element have been pushed, next the vector should shrink down to a capacity of 8.
+
+        vec.shrink_to_fit();
+
+        // Vector is no longer at the head of the arena so it cannot shrink in-place: its backing
+        // pointer should have been updated.
+
+        let ptr_new = vec.as_ptr();
+
+        assert_eq!(vec.capacity(), 4);
+        assert_ne!(ptr_prev, ptr_new);
+        assert_eq!(vec, ['a', 'b', 'c', 'd']);
+    }
+
+    #[test]
+    fn alloc_collection_shrink_in_place_after_free() {
+        let arena = Arena::new(64).unwrap();
+        let mut vec_1 = Vec::with_capacity_in(8, &arena);
+
+        assert_eq!(vec_1.capacity(), 8);
+
+        let ptr_prev_1 = vec_1.as_ptr();
+
+        vec_1.push('a');
+        vec_1.push('b');
+        vec_1.push('c');
+        vec_1.push('d');
+
+        // `vec_2` takes ownership of the head of the arena
+        {
+            let mut vec_2 = Vec::with_capacity_in(8, &arena);
+
+            assert_eq!(vec_2.capacity(), 8);
+
+            let ptr_prev_2 = vec_2.as_ptr();
+
+            vec_2.push(1);
+            vec_2.push(2);
+            vec_2.push(3);
+            vec_2.push(4);
+
+            vec_2.shrink_to_fit();
+
+            let ptr_new_2 = vec_2.as_ptr();
+
+            assert_eq!(vec_2.capacity(), 4);
+            assert_eq!(ptr_prev_2, ptr_new_2);
+            assert_eq!(vec_2, [1, 2, 3, 4]);
+        }
+        // `vec_2` is freed, resetting the head of the arena to `vec_1`
+
+        vec_1.shrink_to_fit();
+
+        let ptr_new = vec_1.as_ptr();
+
+        assert_eq!(vec_1.capacity(), 4);
+        assert_eq!(ptr_prev_1, ptr_new);
+        assert_eq!(vec_1, ['a', 'b', 'c', 'd']);
     }
 
     #[test]

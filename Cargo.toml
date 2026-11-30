@@ -74,6 +74,7 @@ http_1.path = "http_1"
 http_primitives.path = "http_primitives"
 http_url.path = "http_url"
 http_headers.path = "http_headers"
+http_alloc.path = "http_alloc"
 
 # Logging
 tracing = "0.1.44"
