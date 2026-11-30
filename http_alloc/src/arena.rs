@@ -179,7 +179,7 @@ impl Arena {
     ///
     /// If `size` is 0.
     pub fn new(size: usize) -> Result<Self, std::io::Error> {
-        debug_assert_ne!(size, 0);
+        assert_ne!(size, 0);
 
         let mut alloc = match region::alloc(size, region::Protection::READ_WRITE) {
             Ok(alloc) => alloc,
@@ -371,8 +371,14 @@ unsafe impl Allocator for Arena {
         // SAFETY: `grow_zeroed` has the same safety guarantees as `grow`.
         let ptr_new = unsafe { self.grow(ptr, old_layout, new_layout)? };
 
-        // SAFETY: `grow` returns a valid memory block.
-        unsafe { ptr_new.cast::<u8>().as_ptr().write_bytes(0, ptr_new.len()) };
+        // SAFETY: `grow` returns a valid memory block. This only zeros the newly allocated bytes.
+        unsafe {
+            ptr_new
+                .cast::<u8>()
+                .add(old_layout.size())
+                .as_ptr()
+                .write_bytes(0, ptr_new.len() - old_layout.size())
+        };
 
         Ok(ptr_new)
     }
@@ -766,6 +772,38 @@ mod test {
         assert_eq!(vec_1.capacity(), 4);
         assert_eq!(ptr_prev_1, ptr_new);
         assert_eq!(vec_1, ['a', 'b', 'c', 'd']);
+    }
+
+    #[test]
+    fn alloc_grow_zeroed() {
+        let arena = Arena::new(64).unwrap();
+
+        let layout_1 = std::alloc::Layout::array::<u8>(4).unwrap();
+        let ptr_1 = arena.allocate(layout_1).unwrap().cast::<u8>();
+
+        // Initially allocated data is written to as a slice.
+
+        {
+            let data = unsafe { std::slice::from_raw_parts_mut(ptr_1.as_ptr(), 4) };
+
+            data[0] = 0;
+            data[1] = 1;
+            data[2] = 2;
+            data[3] = 3;
+
+            assert_eq!(data, [0, 1, 2, 3]);
+        }
+
+        let layout_2 = std::alloc::Layout::array::<u8>(8).unwrap();
+        let ptr_2 = unsafe { arena.grow_zeroed(ptr_1, layout_1, layout_2).unwrap() };
+
+        // Subsequent calls to `grow_zeroed` should not overwrite past data.
+
+        {
+            let data = unsafe { std::slice::from_raw_parts(ptr_2.as_ptr().cast::<u8>(), 8) };
+
+            assert_eq!(data, [0, 1, 2, 3, 0, 0, 0, 0]);
+        }
     }
 
     #[test]

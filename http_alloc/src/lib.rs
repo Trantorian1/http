@@ -16,4 +16,6 @@ pub mod prelude {
     //! ```
     //!
     //! The prelude may grow over time as additional items see ubiquitous use.
+
+    pub use super::arena::Arena;
 }
