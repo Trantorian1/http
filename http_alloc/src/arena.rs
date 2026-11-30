@@ -110,7 +110,7 @@ impl Arena {
     ///
     /// If `size` is 0.
     pub fn new(size: usize) -> Result<Self, std::io::Error> {
-        assert_ne!(size, 0);
+        debug_assert_ne!(size, 0);
 
         let mut alloc = match region::alloc(size, region::Protection::READ_WRITE) {
             Ok(alloc) => alloc,
@@ -135,7 +135,7 @@ impl Arena {
     ///
     /// If this method is called while the arena has no outstanding allocation left.
     fn head_prev(&self) -> std::ptr::NonNull<u8> {
-        assert_ne!(self.head.get().addr().get(), self.alloc.as_range().start);
+        debug_assert_ne!(self.head.get().addr().get(), self.alloc.as_range().start);
 
         let head = self.head.get();
 
@@ -143,15 +143,15 @@ impl Arena {
         // previous head of the arena. This head is always aligned to `usize`.
         let head_ptr = unsafe { head.cast::<usize>().sub(1) };
 
-        assert!(self.alloc.as_range().contains(&head_ptr.addr().get()));
+        debug_assert!(self.alloc.as_range().contains(&head_ptr.addr().get()));
 
         // SAFETY: each allocation writes the address of the previous head of the arena after the
         // allocated block of memory. The caller is responsible for ensuring this method is only
         // called after at least one allocation has taken place.
         let head_prev = unsafe { head_ptr.read() };
 
-        assert_ne!(head_prev, 0);
-        assert!(self.alloc.as_range().contains(&head_prev));
+        debug_assert_ne!(head_prev, 0);
+        debug_assert!(self.alloc.as_range().contains(&head_prev));
 
         // SAFETY: head_prev contains the previous head of the arena, which can never be null.
         unsafe { std::ptr::NonNull::new_unchecked(head.as_ptr().with_addr(head_prev)) }
@@ -169,80 +169,47 @@ unsafe impl Allocator for Arena {
         let ptr = cell.as_ptr();
         let head = ptr.addr();
 
-        assert!(self.alloc.as_range().contains(&head));
+        debug_assert!(self.alloc.as_range().contains(&head));
 
-        let alloc_align = cell.align_offset(layout_alloc.align());
-        let alloc_len = layout_alloc.size();
+        let layout_size = std::alloc::Layout::new::<usize>();
 
-        let Some(alloc_start) = head.checked_add(alloc_align) else {
-            return Err(AllocError);
-        };
+        let Align {
+            start: alloc_start,
+            stop: alloc_stop,
+        } = Align::new(ptr, head, layout_alloc)?;
 
-        let Some(alloc_stop) = alloc_start.checked_add(layout_alloc.size()) else {
-            return Err(AllocError);
-        };
+        let Align {
+            start: size_start,
+            stop: size_stop,
+        } = Align::new(ptr, alloc_stop.addr().get(), layout_size)?;
 
-        assert_ne!(alloc_start, 0);
-        assert_ne!(alloc_stop, 0);
-
-        let alloc_start_ptr = ptr.with_addr(alloc_start);
-        let alloc_stop_ptr = ptr.with_addr(alloc_stop);
-
-        let size_layout = std::alloc::Layout::new::<usize>();
-        let size_align = alloc_stop_ptr.align_offset(size_layout.align());
-        let size_len = size_layout.size();
-
-        let Some(size_start) = alloc_stop.checked_add(size_align) else {
-            return Err(AllocError);
-        };
-
-        let Some(size_stop) = size_start.checked_add(size_len) else {
-            return Err(AllocError);
-        };
-
-        assert_ne!(size_start, 0);
-        assert_ne!(size_stop, 0);
-
-        let size_start_ptr = ptr.with_addr(size_start).cast::<usize>();
-        let size_stop_ptr = ptr.with_addr(size_stop);
-
-        // SAFETY: the arena's backing array was successfully initialized and therefore cannot be
-        // null, and the checked math above ensure that we cannot wrap-around back to a null value.
-        let (alloc, head_new) = unsafe {
-            (
-                std::ptr::NonNull::new_unchecked(alloc_start_ptr),
-                std::ptr::NonNull::new_unchecked(size_stop_ptr),
-            )
-        };
-
-        if !self.alloc.as_range().contains(&head_new.addr().get()) {
+        if !self.alloc.as_range().contains(&size_stop.addr().get()) {
             return Err(AllocError);
         }
 
         // SAFETY: size_start is ensured to be aligned before the write and the above check ensure
         // it lies withing allocated memory.
-        unsafe { std::ptr::write(size_start_ptr, head) };
+        unsafe { size_start.cast::<usize>().write(head) };
 
-        assert!(self.alloc.as_range().contains(&alloc_start));
-        assert!(self.alloc.as_range().contains(&alloc_stop));
-        assert!(self.alloc.as_range().contains(&size_start));
-        assert!(self.alloc.as_range().contains(&size_stop));
+        debug_assert!(self.alloc.as_range().contains(&alloc_start.addr().get()));
+        debug_assert!(self.alloc.as_range().contains(&alloc_stop.addr().get()));
+        debug_assert!(self.alloc.as_range().contains(&size_start.addr().get()));
+        debug_assert!(self.alloc.as_range().contains(&size_stop.addr().get()));
 
-        self.head.set(head_new);
+        self.head.set(size_stop);
 
-        Ok(std::ptr::NonNull::slice_from_raw_parts(alloc, alloc_len))
+        let len = layout_alloc.size();
+        Ok(std::ptr::NonNull::slice_from_raw_parts(alloc_start, len))
     }
 
     unsafe fn deallocate(&self, ptr: std::ptr::NonNull<u8>, layout: std::alloc::Layout) {
-        assert!(self.alloc.as_range().contains(&ptr.addr().get()));
+        debug_assert!(self.alloc.as_range().contains(&ptr.addr().get()));
 
         // `head_prev` is a pointer to the previous head of the arena. To that needs to be added the
         // offset which was necessary to have written `ptr` in the first place.
         let head_prev = self.head_prev();
         let alloc_align = head_prev.align_offset(layout.align());
         let alloc_start = head_prev.addr().get().checked_add(alloc_align).unwrap_or(0);
-
-        let _ptr = ptr.addr().get();
 
         // Head-allocation optimization: if the block of memory being deallocated is at the head of
         // the arena, we pop back the arena pointer to its previous value. This allows us to keep
@@ -259,12 +226,12 @@ unsafe impl Allocator for Arena {
         layout_old: std::alloc::Layout,
         layout_new: std::alloc::Layout,
     ) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
-        assert!(self.alloc.as_range().contains(&ptr_prev.addr().get()));
+        debug_assert!(self.alloc.as_range().contains(&ptr_prev.addr().get()));
 
         let len_old = layout_old.size();
         let len_new = layout_new.size();
 
-        assert!(len_old <= len_new);
+        debug_assert!(len_old <= len_new);
 
         // `head_prev` is a pointer to the previous head of the arena. To that needs to be added the
         // offset which was necessary to have written `ptr_prev` in the first place.
@@ -280,49 +247,30 @@ unsafe impl Allocator for Arena {
             let ptr = cell.as_ptr();
             let head = ptr.addr();
 
+            debug_assert!(self.alloc.as_range().contains(&head));
+
             let Some(alloc_stop) = head.checked_add(len_new - len_old) else {
                 return Err(AllocError);
             };
 
-            assert!(self.alloc.as_range().contains(&head));
-            assert_ne!(alloc_stop, 0);
+            let Align {
+                start: size_start,
+                stop: size_stop,
+            } = Align::new(ptr, alloc_stop, std::alloc::Layout::new::<usize>())?;
 
-            let size_layout = std::alloc::Layout::new::<usize>();
-            let size_align = size_layout.align();
-            let size_len = size_layout.size();
-
-            let Some(size_start) = alloc_stop.checked_add(size_align) else {
-                return Err(AllocError);
-            };
-
-            let Some(size_stop) = size_start.checked_add(size_len) else {
-                return Err(AllocError);
-            };
-
-            assert_ne!(size_start, 0);
-            assert_ne!(size_stop, 0);
-
-            let size_start_ptr = ptr.with_addr(size_start).cast::<usize>();
-            let size_stop_ptr = ptr.with_addr(size_stop);
-
-            // SAFETY: the arena's backing array was successfully initialized and therefore cannot
-            // be null, and the checked math above ensure that we cannot wrap-around back to a null
-            // value.
-            let head_new = unsafe { std::ptr::NonNull::new_unchecked(size_stop_ptr) };
-
-            if !self.alloc.as_range().contains(&head_new.addr().get()) {
+            if !self.alloc.as_range().contains(&size_stop.addr().get()) {
                 return Err(AllocError);
             }
 
             // SAFETY: size_start is ensured to be aligned before the write and the above check
             // ensure it lies withing allocated memory.
-            unsafe { std::ptr::write(size_start_ptr, head_prev.addr().get()) };
+            unsafe { size_start.cast::<usize>().write(head_prev.addr().get()) };
 
-            assert!(self.alloc.as_range().contains(&alloc_stop));
-            assert!(self.alloc.as_range().contains(&size_start));
-            assert!(self.alloc.as_range().contains(&size_stop));
+            debug_assert!(self.alloc.as_range().contains(&alloc_stop));
+            debug_assert!(self.alloc.as_range().contains(&size_start.addr().get()));
+            debug_assert!(self.alloc.as_range().contains(&size_stop.addr().get()));
 
-            self.head.set(head_new);
+            self.head.set(size_stop);
 
             Ok(std::ptr::NonNull::slice_from_raw_parts(ptr_prev, len_new))
         } else {
@@ -351,6 +299,39 @@ impl std::fmt::Debug for Arena {
         f.debug_set()
             .entry(&self.alloc.as_ptr_range::<u8>())
             .finish()
+    }
+}
+
+struct Align {
+    start: std::ptr::NonNull<u8>,
+    stop: std::ptr::NonNull<u8>,
+}
+
+impl Align {
+    fn new(ptr: *mut u8, from: usize, layout: std::alloc::Layout) -> Result<Self, AllocError> {
+        let from_ptr = ptr.with_addr(from);
+        let align = from_ptr.align_offset(layout.align());
+        let len = layout.size();
+
+        let Some(start) = from.checked_add(align) else {
+            return Err(AllocError);
+        };
+
+        let Some(stop) = start.checked_add(len) else {
+            return Err(AllocError);
+        };
+
+        debug_assert_ne!(start, 0);
+        debug_assert_ne!(stop, 0);
+
+        // SAFETY: the arena's backing array was successfully initialized and therefore cannot be
+        // null, and the checked math above ensure that we cannot wrap-around back to a null value.
+        unsafe {
+            Ok(Align {
+                start: std::ptr::NonNull::new_unchecked(ptr.with_addr(start)),
+                stop: std::ptr::NonNull::new_unchecked(ptr.with_addr(stop)),
+            })
+        }
     }
 }
 
