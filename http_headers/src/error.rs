@@ -11,6 +11,12 @@
 /// [RFC9110]: https://www.rfc-editor.org/rfc/rfc9110.html
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
+    /// # Parser ran out of memory
+    ///
+    /// This can happen when using static arena allocation or when allowing for any user inputs
+    /// without any size restrictions.
+    OOM,
+
     /// # Struct name does not match input bytes
     ///
     /// A `struct` can only be deserialized from a header field element which shares the same name
@@ -209,6 +215,9 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::OOM => {
+                write!(f, "Out of memory")
+            },
             Self::InvalidStructName(name) => {
                 write!(f, "Invalid struct name, expected \"{name}\"")
             },

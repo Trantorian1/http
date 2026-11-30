@@ -10,12 +10,18 @@ workspace = true
 [features]
 default = []
 alloc = ["serde/alloc"]
+nightly = ["http_alloc/nightly"]
 
 [dependencies]
 # Parsing
 serde.workspace = true
 memchr.workspace = true
 lexical-core.workspace = true
+
+# Allocation
+http_alloc.workspace = true
+allocator-api2.workspace = true
+glidesort.workspace = true
 
 macro_util.workspace = true
 

@@ -87,8 +87,9 @@ hex = { version = "0.4.3", default-features = false }
 serde = { version = "1.0.229", default-features = false }
 
 # Allocation
-region = { version = "4.0.2" }
-allocator-api2 = { version = "0.4.0" }
+region = "4.0.2"
+allocator-api2 = "0.4.0"
+glidesort = "0.1.2"
 
 # Testing
 rstest = "0.26.1"

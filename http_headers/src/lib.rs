@@ -2,9 +2,12 @@
 //!
 //! [RFC9110]: https://www.rfc-editor.org/rfc/rfc9110.html#name-field-values
 
+#![cfg_attr(feature = "nightly", feature(allocator_api))]
+
 mod bytestr;
 mod error;
 mod line;
+mod sanitize;
 
 pub mod constants;
 pub mod de;
