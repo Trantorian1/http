@@ -28,3 +28,4 @@ macro_util.workspace = true
 [dev-dependencies]
 serde = { workspace = true, features = ["std", "derive"] }
 http_headers = { workspace = true, features = ["alloc"] }
+allocator-api2 = { workspace = true, features = ["serde"] }

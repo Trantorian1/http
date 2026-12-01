@@ -28,8 +28,9 @@ where
     T::deserialize(Deserializer::from_mut_bytes_in(bytes, alloc)?)
 }
 
-pub struct Deserializer<'de, A: Allocator = Global> {
+pub struct Deserializer<'de, A: Allocator + Copy = Global> {
     headers: Headers<'de, A>,
+    alloc: A,
 }
 
 impl<'de> Deserializer<'de> {
@@ -45,18 +46,19 @@ impl<'de, A: Allocator + Copy> Deserializer<'de, A> {
 
         Ok(Self {
             headers: Headers::new(bytes, info),
+            alloc,
         })
     }
 }
 
-impl<'de, A: Allocator> serde::de::Deserializer<'de> for Deserializer<'de, A> {
+impl<'de, A: Allocator + Copy> serde::de::Deserializer<'de> for Deserializer<'de, A> {
     type Error = Error;
 
     fn deserialize_map<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: serde::de::Visitor<'de>,
     {
-        visitor.visit_map(self)
+        visitor.visit_map(DeserializeMap::new(self.headers, &[], self.alloc))
     }
 
     fn deserialize_struct<V>(
@@ -68,7 +70,7 @@ impl<'de, A: Allocator> serde::de::Deserializer<'de> for Deserializer<'de, A> {
     where
         V: serde::de::Visitor<'de>,
     {
-        visitor.visit_map(self)
+        visitor.visit_map(DeserializeMap::new(self.headers, fields, self.alloc))
     }
 
     fn deserialize_any<V>(self, _visitor: V) -> Result<V::Value, Self::Error>
@@ -85,7 +87,23 @@ impl<'de, A: Allocator> serde::de::Deserializer<'de> for Deserializer<'de, A> {
     }
 }
 
-impl<'de, A: Allocator> serde::de::MapAccess<'de> for Deserializer<'de, A> {
+struct DeserializeMap<'de, A: Allocator + Copy> {
+    headers: Headers<'de, A>,
+    fields: &'static [&'static str],
+    alloc: A,
+}
+
+impl<'de, A: Allocator + Copy> DeserializeMap<'de, A> {
+    fn new(headers: Headers<'de, A>, fields: &'static [&'static str], alloc: A) -> Self {
+        Self {
+            headers,
+            fields,
+            alloc,
+        }
+    }
+}
+
+impl<'de, A: Allocator + Copy> serde::de::MapAccess<'de> for DeserializeMap<'de, A> {
     type Error = Error;
 
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
@@ -93,7 +111,9 @@ impl<'de, A: Allocator> serde::de::MapAccess<'de> for Deserializer<'de, A> {
         K: serde::de::DeserializeSeed<'de>,
     {
         match self.headers.next_key()? {
-            Some(key) => seed.deserialize(DeserializeKey::new(key)).map(Some),
+            Some(key) => seed
+                .deserialize(DeserializeKey::new(key, self.fields, self.alloc))
+                .map(Some),
             None => Ok(None),
         }
     }
@@ -105,24 +125,25 @@ impl<'de, A: Allocator> serde::de::MapAccess<'de> for Deserializer<'de, A> {
         let mut values = self.headers.next_val();
 
         if values.is_seq() {
-            seed.deserialize(DeserializeList::new(values))
+            seed.deserialize(DeserializeList::new(values, self.alloc))
         } else {
-            seed.deserialize(DeserializeValue::new(values.next_val()?))
+            seed.deserialize(DeserializeValue::new(values.next_val()?, self.alloc))
         }
     }
 }
 
-struct DeserializeList<'de> {
+struct DeserializeList<'de, A: Allocator + Copy> {
     values: HeaderList<'de>,
+    alloc: A,
 }
 
-impl<'de> DeserializeList<'de> {
-    fn new(values: HeaderList<'de>) -> Self {
-        Self { values }
+impl<'de, A: Allocator + Copy> DeserializeList<'de, A> {
+    fn new(values: HeaderList<'de>, alloc: A) -> Self {
+        Self { values, alloc }
     }
 }
 
-impl<'de> serde::de::Deserializer<'de> for DeserializeList<'de> {
+impl<'de, A: Allocator + Copy> serde::de::Deserializer<'de> for DeserializeList<'de, A> {
     type Error = Error;
 
     fn deserialize_seq<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -165,7 +186,7 @@ impl<'de> serde::de::Deserializer<'de> for DeserializeList<'de> {
     }
 }
 
-impl<'de> serde::de::SeqAccess<'de> for DeserializeList<'de> {
+impl<'de, A: Allocator + Copy> serde::de::SeqAccess<'de> for DeserializeList<'de, A> {
     type Error = Error;
 
     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
@@ -174,7 +195,7 @@ impl<'de> serde::de::SeqAccess<'de> for DeserializeList<'de> {
     {
         match self.values.next_val()? {
             Some(value) => seed
-                .deserialize(DeserializeValue::new(Some(value)))
+                .deserialize(DeserializeValue::new(Some(value), self.alloc))
                 .map(Some),
             None => Ok(None),
         }
@@ -182,17 +203,19 @@ impl<'de> serde::de::SeqAccess<'de> for DeserializeList<'de> {
 }
 
 #[derive(Default)]
-struct DeserializeKey<'de> {
-    key: ByteStr<'de>,
+struct DeserializeKey<'de, A: Allocator + Copy> {
+    key: ByteStrMut<'de>,
+    fields: &'static [&'static str],
+    alloc: A,
 }
 
-impl<'de> DeserializeKey<'de> {
-    fn new(key: ByteStr<'de>) -> Self {
-        Self { key }
+impl<'de, A: Allocator + Copy> DeserializeKey<'de, A> {
+    fn new(key: ByteStrMut<'de>, fields: &'static [&'static str], alloc: A) -> Self {
+        Self { key, fields, alloc }
     }
 }
 
-impl<'de> serde::de::Deserializer<'de> for DeserializeKey<'de> {
+impl<'de, A: Allocator + Copy> serde::de::Deserializer<'de> for DeserializeKey<'de, A> {
     type Error = Error;
 
     fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -385,7 +408,28 @@ impl<'de> serde::de::Deserializer<'de> for DeserializeKey<'de> {
     where
         V: serde::de::Visitor<'de>,
     {
-        visitor.visit_bytes(self.key.as_ref())
+        #[cfg(feature = "nightly")]
+        use std::vec::Vec;
+
+        #[cfg(not(feature = "nightly"))]
+        use allocator_api2::vec::Vec;
+
+        let key = self.key.0;
+        key.make_ascii_lowercase();
+
+        let mut field_normalized = Vec::new_in(self.alloc);
+
+        for field in self.fields {
+            identifier::normalize_in(field, &mut field_normalized)?;
+
+            if key == field_normalized {
+                return visitor.visit_bytes(field.as_bytes());
+            }
+
+            field_normalized.clear();
+        }
+
+        visitor.visit_bytes(key)
     }
 
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -400,20 +444,21 @@ impl<'de> serde::de::Deserializer<'de> for DeserializeKey<'de> {
     }
 }
 
-struct DeserializeValue<'de, 'a> {
-    value: Option<(ByteStr<'de>, HeaderParameters<'de, 'a>)>,
+struct DeserializeValue<'de, 'a, A: Allocator + Copy> {
+    value: Option<(ByteStrMut<'de>, HeaderParameters<'de, 'a>)>,
+    alloc: A,
 }
 
-impl<'de, 'a> DeserializeValue<'de, 'a> {
-    fn new(value: Option<(ByteStr<'de>, HeaderParameters<'de, 'a>)>) -> Self {
-        Self { value }
+impl<'de, 'a, A: Allocator + Copy> DeserializeValue<'de, 'a, A> {
+    fn new(value: Option<(ByteStrMut<'de>, HeaderParameters<'de, 'a>)>, alloc: A) -> Self {
+        Self { value, alloc }
     }
 
     #[inline]
     fn deserialize_element<V>(
         self,
         visitor: V,
-        de: impl FnOnce(V, ByteStr<'de>, HeaderParameters<'de, 'a>) -> Result<V::Value, Error>,
+        de: impl FnOnce(V, ByteStrMut<'de>, HeaderParameters<'de, 'a>) -> Result<V::Value, Error>,
     ) -> Result<V::Value, Error>
     where
         V: serde::de::Visitor<'de>,
@@ -423,14 +468,14 @@ impl<'de, 'a> DeserializeValue<'de, 'a> {
         };
 
         if !parameters.is_empty() {
-            return visitor.visit_map(DeserializeParameters::new(parameters));
+            return visitor.visit_map(DeserializeParameters::new(parameters, &[], self.alloc));
         }
 
         de(visitor, bytes, parameters)
     }
 }
 
-impl<'de, 'a> serde::de::Deserializer<'de> for DeserializeValue<'de, 'a> {
+impl<'de, 'a, A: Allocator + Copy> serde::de::Deserializer<'de> for DeserializeValue<'de, 'a, A> {
     type Error = Error;
 
     fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -618,8 +663,10 @@ impl<'de, 'a> serde::de::Deserializer<'de> for DeserializeValue<'de, 'a> {
     where
         V: serde::de::Visitor<'de>,
     {
+        let alloc = self.alloc;
+
         self.deserialize_element(visitor, |visitor, bytes, parameters| {
-            visitor.visit_some(DeserializeValue::new(Some((bytes, parameters))))
+            visitor.visit_some(DeserializeValue::new(Some((bytes, parameters)), alloc))
         })
     }
 
@@ -627,12 +674,12 @@ impl<'de, 'a> serde::de::Deserializer<'de> for DeserializeValue<'de, 'a> {
     where
         V: serde::de::Visitor<'de>,
     {
-        let Some((ByteStr(bytes), parameters)) = self.value else {
+        let Some((ByteStrMut(bytes), parameters)) = self.value else {
             return visitor.visit_unit();
         };
 
         if !parameters.is_empty() {
-            return visitor.visit_map(DeserializeParameters::new(parameters));
+            return visitor.visit_map(DeserializeParameters::new(parameters, &[], self.alloc));
         }
 
         if bytes.is_empty() {
@@ -667,8 +714,10 @@ impl<'de, 'a> serde::de::Deserializer<'de> for DeserializeValue<'de, 'a> {
     where
         V: serde::de::Visitor<'de>,
     {
+        let alloc = self.alloc;
+
         self.deserialize_element(visitor, |visitor, bytes, parameters| {
-            visitor.visit_newtype_struct(DeserializeValue::new(Some((bytes, parameters))))
+            visitor.visit_newtype_struct(DeserializeValue::new(Some((bytes, parameters)), alloc))
         })
     }
 
@@ -706,7 +755,7 @@ impl<'de, 'a> serde::de::Deserializer<'de> for DeserializeValue<'de, 'a> {
             return visitor.visit_none();
         };
 
-        visitor.visit_map(DeserializeParameters::new(parameters))
+        visitor.visit_map(DeserializeParameters::new(parameters, &[], self.alloc))
     }
 
     fn deserialize_struct<V>(
@@ -718,12 +767,23 @@ impl<'de, 'a> serde::de::Deserializer<'de> for DeserializeValue<'de, 'a> {
     where
         V: serde::de::Visitor<'de>,
     {
-        let Some((bytes, parameters)) = self.value else {
+        #[cfg(feature = "nightly")]
+        use std::vec::Vec;
+
+        #[cfg(not(feature = "nightly"))]
+        use allocator_api2::vec::Vec;
+
+        let Some((ByteStrMut(key), parameters)) = self.value else {
             return visitor.visit_none();
         };
 
-        if bytes == name.as_bytes() {
-            visitor.visit_map(DeserializeParameters::new(parameters))
+        key.make_ascii_lowercase();
+
+        let mut name_normalized = Vec::new_in(self.alloc);
+        identifier::normalize_in(name, &mut name_normalized)?;
+
+        if key == name_normalized {
+            visitor.visit_map(DeserializeParameters::new(parameters, fields, self.alloc))
         } else {
             Err(Error::InvalidStructName(name))
         }
@@ -738,12 +798,23 @@ impl<'de, 'a> serde::de::Deserializer<'de> for DeserializeValue<'de, 'a> {
     where
         V: serde::de::Visitor<'de>,
     {
-        let Some((bytes, parameters)) = self.value else {
+        #[cfg(feature = "nightly")]
+        use std::vec::Vec;
+
+        #[cfg(not(feature = "nightly"))]
+        use allocator_api2::vec::Vec;
+
+        let Some((ByteStrMut(key), parameters)) = self.value else {
             return visitor.visit_none();
         };
 
-        if bytes == name.as_bytes() {
-            visitor.visit_enum(DeserializeParameters::new(parameters))
+        key.make_ascii_lowercase();
+
+        let mut name_normalized = Vec::new_in(self.alloc);
+        identifier::normalize_in(name, &mut name_normalized)?;
+
+        if key == name_normalized {
+            visitor.visit_enum(DeserializeParameters::new(parameters, variants, self.alloc))
         } else {
             Err(Error::InvalidEnumName(name))
         }
@@ -761,7 +832,7 @@ impl<'de, 'a> serde::de::Deserializer<'de> for DeserializeValue<'de, 'a> {
     }
 }
 
-impl<'de, 'a> serde::de::SeqAccess<'de> for DeserializeValue<'de, 'a> {
+impl<'de, 'a, A: Allocator + Copy> serde::de::SeqAccess<'de> for DeserializeValue<'de, 'a, A> {
     type Error = Error;
 
     fn next_element_seed<T>(&mut self, seed: T) -> Result<Option<T::Value>, Self::Error>
@@ -770,32 +841,40 @@ impl<'de, 'a> serde::de::SeqAccess<'de> for DeserializeValue<'de, 'a> {
     {
         match self.value.take() {
             Some(value) => seed
-                .deserialize(DeserializeValue::new(Some(value)))
+                .deserialize(DeserializeValue::new(Some(value), self.alloc))
                 .map(Some),
             None => Ok(None),
         }
     }
 }
 
-struct DeserializeParameters<'de, 'a> {
-    parameters: HeaderParameters<'de, 'a>,
+struct DeserializeParameters<'de, 'a, A: Allocator + Copy> {
+    params: HeaderParameters<'de, 'a>,
+    fields: &'static [&'static str],
+    alloc: A,
 }
 
-impl<'de, 'a> DeserializeParameters<'de, 'a> {
-    fn new(parameters: HeaderParameters<'de, 'a>) -> Self {
-        Self { parameters }
+impl<'de, 'a, A: Allocator + Copy> DeserializeParameters<'de, 'a, A> {
+    fn new(params: HeaderParameters<'de, 'a>, fields: &'static [&'static str], alloc: A) -> Self {
+        Self {
+            params,
+            fields,
+            alloc,
+        }
     }
 }
 
-impl<'de, 'a> serde::de::MapAccess<'de> for DeserializeParameters<'de, 'a> {
+impl<'de, 'a, A: Allocator + Copy> serde::de::MapAccess<'de> for DeserializeParameters<'de, 'a, A> {
     type Error = Error;
 
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
     where
         K: serde::de::DeserializeSeed<'de>,
     {
-        match self.parameters.next_key()? {
-            Some(key) => seed.deserialize(DeserializeKey::new(key)).map(Some),
+        match self.params.next_key()? {
+            Some(key) => seed
+                .deserialize(DeserializeKey::new(key, self.fields, self.alloc))
+                .map(Some),
             None => Ok(None),
         }
     }
@@ -804,11 +883,13 @@ impl<'de, 'a> serde::de::MapAccess<'de> for DeserializeParameters<'de, 'a> {
     where
         V: serde::de::DeserializeSeed<'de>,
     {
-        seed.deserialize(DeserializeParameterValue::new(self.parameters.next_val()?))
+        seed.deserialize(DeserializeParameterValue::new(self.params.next_val()?))
     }
 }
 
-impl<'de, 'a> serde::de::EnumAccess<'de> for DeserializeParameters<'de, 'a> {
+impl<'de, 'a, A: Allocator + Copy> serde::de::EnumAccess<'de>
+    for DeserializeParameters<'de, 'a, A>
+{
     type Error = Error;
     type Variant = Self;
 
@@ -816,14 +897,19 @@ impl<'de, 'a> serde::de::EnumAccess<'de> for DeserializeParameters<'de, 'a> {
     where
         V: serde::de::DeserializeSeed<'de>,
     {
-        match self.parameters.next_key()? {
-            Some(key) => Ok((seed.deserialize(DeserializeKey::new(key))?, self)),
+        match self.params.next_key()? {
+            Some(key) => Ok((
+                seed.deserialize(DeserializeKey::new(key, self.fields, self.alloc))?,
+                self,
+            )),
             None => todo!(),
         }
     }
 }
 
-impl<'de, 'a> serde::de::VariantAccess<'de> for DeserializeParameters<'de, 'a> {
+impl<'de, 'a, A: Allocator + Copy> serde::de::VariantAccess<'de>
+    for DeserializeParameters<'de, 'a, A>
+{
     type Error = Error;
 
     fn unit_variant(self) -> Result<(), Self::Error> {
@@ -834,7 +920,7 @@ impl<'de, 'a> serde::de::VariantAccess<'de> for DeserializeParameters<'de, 'a> {
     where
         T: serde::de::DeserializeSeed<'de>,
     {
-        seed.deserialize(DeserializeParameterValue::new(self.parameters.next_val()?))
+        seed.deserialize(DeserializeParameterValue::new(self.params.next_val()?))
     }
 
     fn tuple_variant<V>(mut self, len: usize, visitor: V) -> Result<V::Value, Self::Error>
@@ -842,7 +928,7 @@ impl<'de, 'a> serde::de::VariantAccess<'de> for DeserializeParameters<'de, 'a> {
         V: serde::de::Visitor<'de>,
     {
         serde::de::Deserializer::deserialize_tuple(
-            DeserializeParameterValue::new(self.parameters.next_val()?),
+            DeserializeParameterValue::new(self.params.next_val()?),
             len,
             visitor,
         )
@@ -857,7 +943,7 @@ impl<'de, 'a> serde::de::VariantAccess<'de> for DeserializeParameters<'de, 'a> {
         V: serde::de::Visitor<'de>,
     {
         serde::de::Deserializer::deserialize_map(
-            DeserializeParameterValue::new(self.parameters.next_val()?),
+            DeserializeParameterValue::new(self.params.next_val()?),
             visitor,
         )
     }
@@ -1093,9 +1179,7 @@ mod test {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers<'a> {
             #[serde(borrow)]
-            #[serde(rename = "Content-Type")]
             content_type: &'a str,
-            #[serde(rename = "Content-Length")]
             content_length: usize,
         }
 
@@ -1121,9 +1205,8 @@ mod test {
     fn deserialize_headers_value_bool() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-1")]
             field_1: bool,
-            #[serde(rename = "Field-2")]
+
             field_2: bool,
         }
 
@@ -1150,7 +1233,6 @@ mod test {
     fn deserialize_headers_value_i8() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: i8,
         }
 
@@ -1171,7 +1253,6 @@ mod test {
     fn deserialize_headers_value_i16() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: i16,
         }
 
@@ -1192,7 +1273,6 @@ mod test {
     fn deserialize_headers_value_i32() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: i32,
         }
 
@@ -1213,7 +1293,6 @@ mod test {
     fn deserialize_headers_value_i64() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: i64,
         }
 
@@ -1234,7 +1313,6 @@ mod test {
     fn deserialize_headers_value_u8() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: u8,
         }
 
@@ -1255,7 +1333,6 @@ mod test {
     fn deserialize_headers_value_u16() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: u16,
         }
 
@@ -1276,7 +1353,6 @@ mod test {
     fn deserialize_headers_value_u32() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: u32,
         }
 
@@ -1297,7 +1373,6 @@ mod test {
     fn deserialize_headers_value_u64() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: u64,
         }
 
@@ -1318,7 +1393,6 @@ mod test {
     fn deserialize_headers_value_f32() {
         #[derive(Debug, PartialEq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: f32,
         }
 
@@ -1339,7 +1413,6 @@ mod test {
     fn deserialize_headers_value_f64() {
         #[derive(Debug, PartialEq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: f64,
         }
 
@@ -1360,7 +1433,6 @@ mod test {
     fn deserialize_headers_value_char() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: char,
         }
 
@@ -1376,7 +1448,6 @@ mod test {
     fn deserialize_headers_value_str() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers<'a> {
-            #[serde(rename = "Field-Value")]
             #[serde(borrow)]
             field_value: &'a str,
         }
@@ -1398,7 +1469,6 @@ mod test {
     fn deserialize_headers_value_string() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: String,
         }
 
@@ -1419,7 +1489,6 @@ mod test {
     fn deserialize_headers_value_bytes() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers<'a> {
-            #[serde(rename = "Field-Value")]
             #[serde(borrow)]
             field_value: &'a [u8],
         }
@@ -1441,7 +1510,6 @@ mod test {
     fn deserialize_headers_value_byte_buf() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: ByteBuf,
         }
 
@@ -1491,11 +1559,10 @@ mod test {
     fn deserialize_headers_value_option() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-1")]
             field_1: Option<bool>,
-            #[serde(rename = "Field-2")]
+
             field_2: Option<bool>,
-            #[serde(rename = "Field-3")]
+
             field_3: Option<bool>,
         }
 
@@ -1523,7 +1590,6 @@ mod test {
     fn deserialize_headers_value_unit() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: (),
         }
 
@@ -1542,7 +1608,6 @@ mod test {
 
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: Value,
         }
 
@@ -1562,7 +1627,6 @@ mod test {
 
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: Height,
         }
 
@@ -1583,7 +1647,6 @@ mod test {
     fn deserialize_headers_value_seq() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers<'a> {
-            #[serde(rename = "Field-Value")]
             #[serde(borrow)]
             field_value: Vec<&'a str>,
         }
@@ -1605,7 +1668,6 @@ mod test {
     fn deserialize_headers_value_tuple_simple() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: (u8,),
         }
 
@@ -1624,7 +1686,6 @@ mod test {
 
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: Tupple,
         }
 
@@ -1645,7 +1706,6 @@ mod test {
     fn deserialize_headers_value_map() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers<'a> {
-            #[serde(rename = "Field-Value")]
             #[serde(borrow)]
             field_value: std::collections::HashMap<&'a str, usize>,
         }
@@ -1666,7 +1726,7 @@ mod test {
     #[test]
     fn deserialize_headers_value_struct() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
-        #[serde(rename = "data")]
+
         struct Data {
             a: usize,
             b: usize,
@@ -1675,7 +1735,6 @@ mod test {
 
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: Data,
         }
 
@@ -1695,19 +1754,15 @@ mod test {
     #[test]
     fn deserialize_headers_value_enum() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
-        #[serde(rename = "data")]
+
         enum Data {
-            #[serde(rename = "a")]
             A(usize),
-            #[serde(rename = "b")]
             B(usize),
         }
 
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-1")]
             field_1: Data,
-            #[serde(rename = "Field-2")]
             field_2: Data,
         }
 
@@ -1732,7 +1787,6 @@ mod test {
     fn deserialize_headers_list_seq() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: Vec<usize>,
         }
 
@@ -1753,7 +1807,6 @@ mod test {
     fn deserialize_headers_list_tuple_simple() {
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: (usize, usize, usize),
         }
 
@@ -1777,7 +1830,6 @@ mod test {
 
         #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
         struct Headers {
-            #[serde(rename = "Field-Value")]
             field_value: Tuple,
         }
 

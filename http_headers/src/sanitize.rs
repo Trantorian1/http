@@ -392,6 +392,31 @@ pub(crate) mod ows {
     }
 }
 
+pub(crate) mod identifier {
+    use super::*;
+
+    #[inline]
+    pub(crate) fn normalize_in<A: Allocator + Copy>(
+        identifier: &'static str,
+        backing: &mut Vec<u8, A>,
+    ) -> Result<(), Error> {
+        let bytes = identifier.as_bytes();
+
+        if backing.try_reserve(bytes.len()).is_err() {
+            return Err(Error::OOM);
+        }
+
+        backing.extend(bytes);
+        backing.make_ascii_lowercase();
+
+        for sep in memchr::memchr_iter(b'_', bytes) {
+            backing[sep] = b'-';
+        }
+
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod test {
     use http_alloc::prelude::*;

@@ -52,7 +52,7 @@ impl<'de, A: Allocator> Headers<'de, A> {
         }
     }
 
-    pub(crate) fn next_key(&mut self) -> Result<Option<ByteStr<'de>>, Error> {
+    pub(crate) fn next_key(&mut self) -> Result<Option<ByteStrMut<'de>>, Error> {
         if self.idx >= self.info.len() {
             return Ok(None);
         }
@@ -67,7 +67,7 @@ impl<'de, A: Allocator> Headers<'de, A> {
             std::slice::from_raw_parts_mut(ptr, len)
         };
 
-        Ok(Some(ByteStr(field_name)))
+        Ok(Some(ByteStrMut(field_name)))
     }
 
     pub(crate) fn next_val(&mut self) -> HeaderList<'de> {
@@ -119,7 +119,7 @@ impl<'de> HeaderList<'de> {
 
     pub(crate) fn next_val(
         &mut self,
-    ) -> Result<Option<(ByteStr<'de>, HeaderParameters<'de, '_>)>, Error> {
+    ) -> Result<Option<(ByteStrMut<'de>, HeaderParameters<'de, '_>)>, Error> {
         let bytes = match self.bytes.take() {
             // Empty list checks
             Some(ByteStrMut([])) | None => {
@@ -208,7 +208,7 @@ impl<'de> HeaderList<'de> {
         self.bytes = Some(ByteStrMut(remaining));
 
         Ok(Some((
-            ByteStr(element),
+            ByteStrMut(element),
             HeaderParameters::new(parameters, &mut self.is_empty),
         )))
     }
@@ -240,7 +240,7 @@ impl<'de, 'a> HeaderParameters<'de, 'a> {
         true
     }
 
-    pub(crate) fn next_key(&mut self) -> Result<Option<ByteStr<'de>>, Error> {
+    pub(crate) fn next_key(&mut self) -> Result<Option<ByteStrMut<'de>>, Error> {
         loop {
             let bytes = match self.bytes.take() {
                 None | Some(ByteStrMut([])) => return Ok(None),
@@ -274,7 +274,7 @@ impl<'de, 'a> HeaderParameters<'de, 'a> {
             }
 
             self.bytes = Some(ByteStrMut(&mut remaining[1..]));
-            return Ok(Some(ByteStr(key)));
+            return Ok(Some(ByteStrMut(key)));
         }
     }
 
@@ -317,7 +317,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -327,7 +330,10 @@ mod test {
             assert_eq!(line.next_val(), Ok(None));
         });
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Length"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Length".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -401,7 +407,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))),);
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b)))),
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_eq!(line.next_val(), Err(Error::InvalidFieldValue('\0')));
@@ -420,7 +429,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))),);
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b)))),
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_eq!(line.next_val(), Err(Error::InvalidFieldValue(' ')));
@@ -439,7 +451,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -467,7 +482,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-List"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Example-List".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -489,7 +507,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-List"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Example-List".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -517,7 +538,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-List"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Example-List".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -551,16 +575,19 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"multipart/form-data");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"boundary"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"7MA4YWxk")));
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"charset"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"charset".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"utf-8")));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -587,13 +614,16 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Accept"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Accept".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut list => {
             assert_matches!(list.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"text/*");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"q"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"q".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"0.3")));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -602,7 +632,7 @@ mod test {
             assert_matches!(list.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"text/plain");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"q"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"q".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"0.7")));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -611,7 +641,7 @@ mod test {
             assert_matches!(list.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"text/plain");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"format"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"format".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"flowed")));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -620,10 +650,10 @@ mod test {
             assert_matches!(list.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"text/plain");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"format"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"format".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"fixed")));
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"q"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"q".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"0.4")));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -632,7 +662,7 @@ mod test {
             assert_matches!(list.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"*/*");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"q"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"q".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"0.5")));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -653,7 +683,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -678,7 +711,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -703,13 +739,16 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, []);
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"boundary"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Err(Error::MissingParameterValue));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -730,7 +769,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -755,13 +797,16 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, []);
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"boundary"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Err(Error::InvalidFieldParameter('\0')));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -782,7 +827,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -804,7 +852,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -826,7 +877,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -854,7 +908,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -882,13 +939,16 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"multipart/form-data");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"boundary"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"7MA4YWxk")));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -909,7 +969,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
@@ -931,13 +994,16 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, []);
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"boundary"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"\"7MA4YWxkTrZu0gW\"")));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -958,7 +1024,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_eq!(line.next_val(), Err(Error::MissingClosingQuote));
@@ -977,13 +1046,16 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"multipart/form-data");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"boundary"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Err(Error::MissingClosingQuote));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -1004,7 +1076,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_eq!(line.next_val(), Err(Error::LeftoverBytes));
@@ -1023,13 +1098,16 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"multipart/form-data");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"boundary"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Err(Error::LeftoverBytes));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -1050,13 +1128,16 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"multipart/form-data");
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"boundary"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Err(Error::MissingParameterValue));
 
                 assert_eq!(parameters.next_key(), Ok(None));
@@ -1077,7 +1158,10 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_eq!(line.next_val(), Err(Error::InvalidEscapeSequence('\0')));
@@ -1096,13 +1180,16 @@ mod test {
 
         let mut lines = Headers::new(&mut input, info);
 
-        assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+        );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, []);
 
-                assert_eq!(parameters.next_key(), Ok(Some(ByteStr(b"boundary"))));
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Err(Error::InvalidEscapeSequence('\0')));
 
                 assert_eq!(parameters.next_key(), Ok(None));
