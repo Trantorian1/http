@@ -1,5 +1,17 @@
+#[cfg(feature = "nightly")]
+use std::alloc::Allocator;
+#[cfg(feature = "nightly")]
+use std::vec::Vec;
+
+#[cfg(not(feature = "nightly"))]
+use allocator_api2::alloc::Allocator;
+#[cfg(not(feature = "nightly"))]
+use allocator_api2::vec::Vec;
+use macro_util::prelude::*;
+
 use super::bytestr::*;
 use super::error::*;
+use super::sanitize::*;
 
 /// Header section parser.
 ///
@@ -19,75 +31,59 @@ use super::error::*;
 /// [section 5]: https://www.rfc-editor.org/rfc/rfc9110.html#name-fields
 /// [RFC9110]: https://www.rfc-editor.org/rfc/rfc9110.html
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Headers<'de> {
-    input: Option<ByteStrMut<'de>>,
+pub(crate) struct Headers<'de, A: Allocator> {
+    ptr: *mut u8,
+    info: Vec<info::LineInfo, A>,
+    idx: usize,
+
+    _lifetime: std::marker::PhantomData<&'de ()>,
 }
 
-impl<'de> Headers<'de> {
+impl<'de, A: Allocator> Headers<'de, A> {
     /// Initializes a new parser with the input bytes to be processed.
     #[must_use]
-    pub(crate) fn new(input: impl Into<ByteStrMut<'de>>) -> Self {
+    pub(crate) fn new(input: &'de mut [u8], info: Vec<info::LineInfo, A>) -> Self {
         Self {
-            input: Some(input.into()),
+            ptr: input.as_mut_ptr(),
+            info,
+            idx: 0,
+
+            _lifetime: std::marker::PhantomData,
         }
     }
 
     pub(crate) fn next_key(&mut self) -> Result<Option<ByteStr<'de>>, Error> {
-        match self.input.take() {
-            // End of header section
-            None | Some(ByteStrMut([b'\r', b'\n'])) => Ok(None),
-
-            Some(ByteStrMut(input)) => {
-                match memchr::memmem::find(input, crate::constants::CRLF) {
-                    // Invalid header line end
-                    None => Err(Error::MissingCRLFDelimiter),
-
-                    // Extract and parse header line
-                    Some(pos_crlf) => match memchr::memchr(b':', &input[..pos_crlf]) {
-                        // Missing field delimiter (':')
-                        None => {
-                            self.input = None;
-                            Err(Error::MissingFieldDelimiter)
-                        },
-
-                        // Field name
-                        Some(pos_value) => {
-                            let (field_name, remaining) = input.split_at_mut(pos_value);
-
-                            if field_name.is_empty() {
-                                return Err(Error::MissingFieldName);
-                            }
-
-                            if let Some(c) = validate::is_legal_header_name(field_name) {
-                                return Err(Error::InvalidFieldName(c));
-                            }
-
-                            self.input = Some(ByteStrMut(remaining));
-                            Ok(Some(ByteStr(field_name)))
-                        },
-                    },
-                }
-            },
+        if self.idx >= self.info.len() {
+            return Ok(None);
         }
+
+        let info = &self.info[self.idx];
+
+        // SAFETY: `info` points to a valid subslice in `self.ptr`'s input memory, and info lines in
+        // `self.info` never overlap.
+        let field_name = unsafe {
+            let ptr = self.ptr.add(info.start);
+            let len = info.delim - info.start;
+            std::slice::from_raw_parts_mut(ptr, len)
+        };
+
+        Ok(Some(ByteStr(field_name)))
     }
 
     pub(crate) fn next_val(&mut self) -> HeaderList<'de> {
-        assert_ne!(self.input, None);
+        assert_le!(self.idx, self.info.len());
 
-        let Some(ByteStrMut(input)) = self.input.take() else {
-            unreachable!();
+        let info = &self.info[self.idx];
+
+        // SAFETY: `info` points to a valid subslice in `self.ptr`'s input memory, and info lines in
+        // `self.info` never overlap.
+        let field_value = unsafe {
+            let ptr = self.ptr.add(info.delim);
+            let len = info.stop - info.delim;
+            std::slice::from_raw_parts_mut(ptr, len)
         };
 
-        assert_ne!(input, &[]);
-        assert_eq!(char::from(input[0]), ':');
-
-        let Some(pos_crlf) = memchr::memmem::find(input, crate::constants::CRLF) else {
-            unreachable!();
-        };
-
-        let (field_value, remaining) = input.split_at_mut(pos_crlf);
-
-        self.input = Some(ByteStrMut(&mut remaining[crate::constants::CRLF.len()..]));
+        self.idx += 1;
         HeaderList::new(&mut field_value[1..])
     }
 }
@@ -304,333 +300,22 @@ impl<'de, 'a> HeaderParameters<'de, 'a> {
     }
 }
 
-mod ows {
-    #[inline]
-    pub(super) fn skip_ows_all(bytes: &mut [u8]) -> &mut [u8] {
-        skip_ows_trailing(skip_ows_leading(bytes))
-    }
-
-    #[inline]
-    pub(super) fn skip_ows_leading(bytes: &mut [u8]) -> &mut [u8] {
-        let mut start = 0;
-        while start < bytes.len() && crate::constants::OWS.contains(&bytes[start]) {
-            start += 1;
-        }
-
-        &mut bytes[start..]
-    }
-
-    #[inline]
-    // TODO: make this return a start index instead
-    pub(super) fn skip_ows_leading_immut(bytes: &[u8]) -> &[u8] {
-        let mut start = 0;
-        while start < bytes.len() && crate::constants::OWS.contains(&bytes[start]) {
-            start += 1;
-        }
-
-        &bytes[start..]
-    }
-
-    #[inline]
-    pub(super) fn skip_ows_trailing(bytes: &mut [u8]) -> &mut [u8] {
-        let mut stop = bytes.len();
-        while stop > 0 && crate::constants::OWS.contains(&bytes[stop - 1]) {
-            stop -= 1;
-        }
-
-        &mut bytes[..stop]
-    }
-}
-
-mod quote {
-    pub(super) fn next_quote_valid(bytes: &[u8], offset: usize) -> Option<usize> {
-        let quotes = memchr::memchr_iter(b'"', &bytes[offset..]);
-        for quote in quotes {
-            if quote == 0 || bytes[offset + quote - 1] != b'\\' {
-                return Some(quote + offset);
-            }
-        }
-
-        None
-    }
-
-    pub(super) fn next_unquoted(c: u8, bytes: &[u8]) -> Option<usize> {
-        let mut from = 0;
-
-        while let Some(pos_delimiter) = memchr::memchr(c, &bytes[from..]) {
-            if let Some(pos_quote_open) = next_quote_valid(bytes, from)
-                && let Some(pos_quote_close) = next_quote_valid(bytes, pos_quote_open + 1)
-                && pos_quote_open < pos_delimiter
-                && pos_delimiter < pos_quote_close
-            {
-                from = pos_quote_close + 1;
-                continue;
-            }
-
-            return Some(pos_delimiter);
-        }
-
-        None
-    }
-
-    pub(super) fn decode_quoted_pairs(bytes: &mut [u8]) -> usize {
-        let mut from = 0;
-        let mut len = bytes.len();
-
-        while let Some(n) = memchr::memchr(b'\\', &bytes[from..]) {
-            bytes.copy_within(from + n + 1..len, from + n);
-            from += n + 1;
-            len -= 1;
-        }
-
-        len
-    }
-}
-
-/// Header field validation logic.
-mod validate {
-    use super::*;
-
-    macro_rules! vchar {
-        () => {
-            0x21..=0x7E
-        };
-    }
-
-    macro_rules! obs_text {
-        () => {
-            0x80..=0xFF
-        };
-    }
-
-    macro_rules! field_vchar {
-        () => {
-            vchar!() | obs_text!()
-        };
-    }
-
-    macro_rules! quoted_pair {
-        () => {
-            b'\t' | b' ' | vchar!() | obs_text!()
-        };
-    }
-
-    macro_rules! tchar {
-        () => {
-            b'!'
-            | b'#'
-            | b'$'
-            | b'%'
-            | b'&'
-            | b'\''
-            | b'*'
-            | b'+'
-            | b'-'
-            | b'.'
-            | b'^'
-            | b'_'
-            | b'`'
-            | b'|'
-            | b'~'
-            | b'0'..=b'9'
-            | b'a'..=b'z'
-            | b'A'..=b'Z'
-        };
-    }
-
-    /// HTTP header field names can be made up of any visible ASCII character (VCHAR), except for
-    /// delimiters (DQUOTE and "(),/:;<=>?@[\]{}").
-    ///
-    /// # ABNF
-    ///
-    /// ```text
-    /// field-name     = token
-    ///
-    /// token          = 1*tchar
-    ///
-    /// tchar          = "!" / "#" / "$" / "%" / "&" / "'" / "*"
-    ///                / "+" / "-" / "." / "^" / "_" / "`" / "|" / "~"
-    ///                / DIGIT / ALPHA
-    ///                ; any VCHAR, except delimiters
-    /// ```
-    ///
-    /// See [RFC9110] for more information.
-    ///
-    /// [RFC9110]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.2
-    pub(super) fn is_legal_header_name(bytes: &[u8]) -> Option<char> {
-        for c in bytes {
-            if !matches!(c, tchar!(),) {
-                return Some(char::from(*c));
-            }
-        }
-
-        None
-    }
-
-    /// HTTP header single field value elements cannot start nor end with any OWS, even when quoted,
-    /// and their inner bodies can be any combination of OWS and VCHAR.
-    ///
-    /// # ABNF
-    ///
-    /// ```text
-    /// field-value    = *field-content
-    /// field-content  = field-vchar
-    ///                  [ 1*( SP / HTAB / field-vchar ) field-vchar ]
-    /// field-vchar    = VCHAR / obs-text
-    /// obs-text       = %x80-FF
-    /// ```
-    pub(super) fn is_legal_header_element(bytes: &[u8]) -> Option<char> {
-        if bytes.is_empty() {
-            return None;
-        }
-
-        if !matches!(bytes[0], field_vchar!()) {
-            return Some(char::from(bytes[0]));
-        }
-
-        if bytes.len() > 1 {
-            for c in &bytes[1..bytes.len() - 1] {
-                #[allow(clippy::unnested_or_patterns)]
-                if !matches!(c, field_vchar!() | b' ' | b'\t') {
-                    return Some(char::from(*c));
-                }
-            }
-        }
-
-        if !matches!(bytes[bytes.len() - 1], field_vchar!()) {
-            return Some(char::from(bytes[bytes.len() - 1]));
-        }
-
-        None
-    }
-
-    /// Checks for invalid quoted pairs.
-    ///
-    /// Since quotes are then checked against a field value element, we don't check the validity of
-    /// each individual character here since that will be done by [`is_legal_header_element`].
-    pub(super) fn is_legal_header_quote(bytes: &[u8]) -> Option<char> {
-        let mut iter = bytes.iter();
-        while let Some(c) = iter.next() {
-            if c == &b'\\' {
-                match iter.next() {
-                    Some(quoted_pair!()) => (),
-                    Some(next) => return Some(char::from(*next)),
-                    None => unreachable!(
-                        "empty quoted pairs are not possible as the parser does not count \\\" as \
-                         a quote delimiter"
-                    ),
-                }
-            }
-        }
-
-        None
-    }
-
-    /// Header field value parameter keys and values can be composed of any combination of `tchar`s
-    /// (that is to say, any visible ASCII character except for delimiters), as long as they are non-empty.
-    pub(super) fn is_legal_header_parameter(bytes: &[u8]) -> Option<char> {
-        for c in bytes {
-            if !matches!(c, tchar!()) {
-                return Some(char::from(*c));
-            }
-        }
-
-        None
-    }
-
-    /// '\' is not a legal `tchar`, so we have to fuse field parameter checks and quote pair checks
-    /// into a single function so they don't interfere with each other, otherwise this would cause a
-    /// parsing error as `\` is not normally a valid character in a header parameter.
-    pub(super) fn is_legal_header_parameter_quote(bytes: &[u8]) -> Option<Error> {
-        let mut iter = bytes.iter();
-        while let Some(c) = iter.next() {
-            if c == &b'\\' {
-                match iter.next() {
-                    Some(quoted_pair!()) => continue,
-                    Some(next) => {
-                        return Some(Error::InvalidEscapeSequence(char::from(*next)));
-                    },
-                    None => unreachable!(
-                        "empty quoted pairs are not possible as the parser does not count \\\" as \
-                         a quote delimiter"
-                    ),
-                }
-            }
-
-            if !matches!(c, tchar!()) {
-                return Some(Error::InvalidFieldParameter(char::from(*c)));
-            }
-        }
-
-        None
-    }
-
-    pub(super) fn is_legal_header_parameter_value(mut val: &mut [u8]) -> Result<&mut [u8], Error> {
-        val = ows::skip_ows_trailing(val);
-
-        if val.is_empty() {
-            return Err(Error::MissingParameterValue);
-        }
-
-        if val[0] == b'"' {
-            let Some(closing_quote) = quote::next_quote_valid(val, 1) else {
-                return Err(Error::MissingClosingQuote);
-            };
-
-            if closing_quote != val.len() - 1 {
-                return Err(Error::LeftoverBytes);
-            }
-
-            // Value can once again be empty after unquoting
-            val = &mut val[1..closing_quote];
-            if val.is_empty() {
-                return Err(Error::MissingParameterValue);
-            }
-
-            if let Some(err) = is_legal_header_parameter_quote(val) {
-                return Err(err);
-            }
-
-            let unpaired = quote::decode_quoted_pairs(val);
-            val = &mut val[..unpaired];
-        } else {
-            if let Some(c) = is_legal_header_parameter(val) {
-                return Err(Error::InvalidFieldParameter(char::from(c)));
-            }
-        }
-
-        Ok(val)
-    }
-}
-
-mod utf_8 {
-    pub(super) fn option_string<'a>(bytes: &'a Option<&'a mut [u8]>) -> &'a str {
-        bytes
-            .as_deref()
-            .map_or(Ok(""), std::str::from_utf8)
-            .unwrap_or_default()
-    }
-}
-
 #[cfg(test)]
 mod test {
-    use macro_util::prelude::*;
+    use http_alloc::prelude::*;
 
     use super::*;
 
-    #[test]
-    fn quoted_pair_decode() {
-        let mut input = *b"\\\"el\\ement\\\"";
-        let n = quote::decode_quoted_pairs(&mut input);
-
-        assert_eq!(n, input.len() - 3);
-        assert_utf8_eq!(&input[..n], b"\"element\"");
-    }
+    const ALLOC_SIZE: usize = 4096;
 
     #[test]
     fn header_line_full() {
         let mut input = *b"Content-Type: text/plain\r\nContent-Length: 3\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -658,51 +343,63 @@ mod test {
     #[test]
     fn header_line_empty() {
         let mut input = *b"\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(None));
     }
 
     #[test]
     fn header_line_err_missing_crlf_delimiter() {
-        let mut input = *b"Content-Type: text/plain";
-        let mut lines = Headers::new(&mut input);
+        let input = *b"Content-Type: text/plain";
 
-        assert_eq!(lines.next_key(), Err(Error::MissingCRLFDelimiter));
-        assert_eq!(lines.next_key(), Ok(None));
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc);
+
+        assert_eq!(info, Err(Error::MissingCRLFDelimiter));
     }
 
     #[test]
     fn header_line_err_missing_field_delimiter() {
-        let mut input = *b"Content-Type text/plain\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+        let input = *b"Content-Type text/plain\r\n\r\n";
 
-        assert_eq!(lines.next_key(), Err(Error::MissingFieldDelimiter));
-        assert_eq!(lines.next_key(), Ok(None));
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc);
+
+        assert_eq!(info, Err(Error::MissingFieldDelimiter));
     }
 
     #[test]
     fn header_line_err_missing_field_name() {
-        let mut input = *b": text/plain\r\n";
-        let mut lines = Headers::new(&mut input);
+        let input = *b": text/plain\r\n";
 
-        assert_eq!(lines.next_key(), Err(Error::MissingFieldName));
-        assert_eq!(lines.next_key(), Ok(None));
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc);
+
+        assert_eq!(info, Err(Error::MissingFieldName));
     }
 
     #[test]
     fn header_line_err_invalid_field_name() {
-        let mut input = *b"Content=Type: text/plain\r\n";
-        let mut lines = Headers::new(&mut input);
+        let input = *b"Content=Type: text/plain\r\n";
 
-        assert_eq!(lines.next_key(), Err(Error::InvalidFieldName('=')));
-        assert_eq!(lines.next_key(), Ok(None));
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc);
+
+        assert_eq!(info, Err(Error::InvalidFieldName('=')));
     }
 
     #[test]
     fn header_line_err_invalid_field_value_simple() {
         let mut input = *b"Content-Type: text\0plain\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))),);
 
@@ -717,7 +414,11 @@ mod test {
     #[test]
     fn header_line_err_invalid_field_value_quoted() {
         let mut input = *b"Content-Type: \" text/plain\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))),);
 
@@ -732,7 +433,11 @@ mod test {
     #[test]
     fn header_line_list() {
         let mut input = *b"Example-Dates: Sat 04 May 1996, Wed 14 Sep 2005\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
 
@@ -756,7 +461,11 @@ mod test {
     #[test]
     fn header_line_err_empty_list_delimiter_single() {
         let mut input = *b"Example-List: ,\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-List"))));
 
@@ -774,7 +483,11 @@ mod test {
     #[test]
     fn header_line_err_empty_list_delimiter_multiple() {
         let mut input = *b"Example-List: ,   , \r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-List"))));
 
@@ -798,7 +511,11 @@ mod test {
     #[test]
     fn header_line_err_empty_list_delimiter_quoted() {
         let mut input = *b"Example-List: \"\",  \"\"\t, \"\"   \r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-List"))));
 
@@ -828,7 +545,11 @@ mod test {
     fn header_line_parameters_simple() {
         let mut input =
             *b"Content-Type: multipart/form-data; boundary=7MA4YWxk; charset=utf-8\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -861,7 +582,10 @@ mod test {
             \r\n\
         ";
 
-        let mut lines = Headers::new(&mut input);
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Accept"))));
 
@@ -923,7 +647,11 @@ mod test {
     #[test]
     fn header_line_parameters_err_missing_parameter_delimiter() {
         let mut input = *b"Content-Type: ;boundary7MA4YWxk\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -944,7 +672,11 @@ mod test {
     #[test]
     fn header_line_parameters_err_missing_parameter_key() {
         let mut input = *b"Content-Type: ;=7MA4YWxk\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -965,7 +697,11 @@ mod test {
     #[test]
     fn header_line_parameters_err_missing_parameter_value() {
         let mut input = *b"Content-Type: ;boundary=\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -988,7 +724,11 @@ mod test {
     #[test]
     fn header_line_parameters_err_invalid_parameter_key() {
         let mut input = *b"Content-Type: ;bo\0undary=7ma4ywxk\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1009,7 +749,11 @@ mod test {
     #[test]
     fn header_line_parameters_err_invalid_parameter_value() {
         let mut input = *b"Content-Type: ;boundary=7ma\04ywxk\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1032,7 +776,11 @@ mod test {
     #[test]
     fn header_line_quoted_element_simple() {
         let mut input = *b"Example-Dates: \"Sat, 04 May 1996\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
 
@@ -1050,7 +798,11 @@ mod test {
     #[test]
     fn header_line_quoted_element_empty() {
         let mut input = *b"Example-Dates: \"\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
 
@@ -1068,7 +820,11 @@ mod test {
     #[test]
     fn header_line_quoted_list_simple() {
         let mut input = *b"Example-Dates: \"Sat, 04 May 1996\", \"Wed, 14 Sep 2005\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
 
@@ -1092,7 +848,11 @@ mod test {
     #[test]
     fn header_line_quoted_list_empty_element() {
         let mut input = *b"Example-Dates: \"Sat, 04 May 1996\", \"\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Example-Dates"))));
 
@@ -1116,7 +876,11 @@ mod test {
     #[test]
     fn header_line_quoted_parameter() {
         let mut input = *b"Content-Type: multipart/form-data; boundary=\"7MA4YWxk\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1139,7 +903,11 @@ mod test {
     #[test]
     fn header_line_quoted_pair_element() {
         let mut input = *b"Content-Type: \"\\\"text/plain\\\"\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1157,7 +925,11 @@ mod test {
     #[test]
     fn header_line_quoted_pair_parameter() {
         let mut input = *b"Content-Type: ; boundary=\"\\\"\\7MA4Y\\Wx\\kTrZu0gW\\\"\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1180,7 +952,11 @@ mod test {
     #[test]
     fn header_line_quoted_err_missing_closing_quote_element() {
         let mut input = *b"Content-Type: \"multipart/form-data\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1195,7 +971,11 @@ mod test {
     #[test]
     fn header_line_quoted_err_missing_closing_quote_parameter() {
         let mut input = *b"Content-Type: multipart/form-data; boundary=\"7MA4YWxk\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1218,7 +998,11 @@ mod test {
     #[test]
     fn header_line_quoted_err_leftover_bytes_element() {
         let mut input = *b"Content-Type: \"multipart\"/form-data\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1233,7 +1017,11 @@ mod test {
     #[test]
     fn header_line_quoted_err_leftover_bytes_parameter() {
         let mut input = *b"Content-Type: multipart/form-data; boundary=\"7MA4YWxkTr\"Zu0gW\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1256,7 +1044,11 @@ mod test {
     #[test]
     fn header_line_quoted_err_missing_parameter_value() {
         let mut input = *b"Content-Type: multipart/form-data; boundary=\"\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1279,7 +1071,11 @@ mod test {
     #[test]
     fn header_line_quoted_err_invalid_pair_element() {
         let mut input = *b"Content-Type: \"text\\\0/plain\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 
@@ -1294,7 +1090,11 @@ mod test {
     #[test]
     fn header_line_quoted_err_invalid_pair_parameter() {
         let mut input = *b"Content-Type: ; boundary=\"7MA4Y\\\0WxkTrZu0gW\"\r\n\r\n";
-        let mut lines = Headers::new(&mut input);
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&input, &alloc).unwrap();
+
+        let mut lines = Headers::new(&mut input, info);
 
         assert_eq!(lines.next_key(), Ok(Some(ByteStr(b"Content-Type"))));
 

@@ -1,27 +1,55 @@
+#[cfg(feature = "nightly")]
+use std::alloc::Allocator;
+#[cfg(feature = "nightly")]
+use std::alloc::Global;
+
+#[cfg(not(feature = "nightly"))]
+use allocator_api2::alloc::Allocator;
+#[cfg(not(feature = "nightly"))]
+use allocator_api2::alloc::Global;
+
 use super::bytestr::*;
 use super::error::*;
 use super::line::*;
+use super::sanitize::*;
 
 pub fn from_mut_bytes<'de, T>(bytes: &'de mut [u8]) -> Result<T, Error>
 where
     T: serde::de::Deserialize<'de>,
 {
-    T::deserialize(Deserializer::from_mut_bytes(bytes))
+    from_mut_bytes_in(bytes, Global)
 }
 
-struct Deserializer<'de> {
-    headers: Headers<'de>,
+pub fn from_mut_bytes_in<'de, T, A>(bytes: &'de mut [u8], alloc: A) -> Result<T, Error>
+where
+    T: serde::de::Deserialize<'de>,
+    A: Allocator + Copy,
+{
+    T::deserialize(Deserializer::from_mut_bytes_in(bytes, alloc)?)
+}
+
+pub struct Deserializer<'de, A: Allocator = Global> {
+    headers: Headers<'de, A>,
 }
 
 impl<'de> Deserializer<'de> {
-    pub fn from_mut_bytes(bytes: &'de mut [u8]) -> Self {
-        Self {
-            headers: Headers::new(bytes),
-        }
+    pub fn from_mut_bytes(bytes: &'de mut [u8]) -> Result<Self, Error> {
+        Self::from_mut_bytes_in(bytes, Global)
     }
 }
 
-impl<'de> serde::de::Deserializer<'de> for Deserializer<'de> {
+impl<'de, A: Allocator + Copy> Deserializer<'de, A> {
+    pub fn from_mut_bytes_in(bytes: &'de mut [u8], alloc: A) -> Result<Self, Error> {
+        let mut info = info::extract(bytes, alloc)?;
+        info::sort(&mut info, alloc)?;
+
+        Ok(Self {
+            headers: Headers::new(bytes, info),
+        })
+    }
+}
+
+impl<'de, A: Allocator> serde::de::Deserializer<'de> for Deserializer<'de, A> {
     type Error = Error;
 
     fn deserialize_map<V>(self, visitor: V) -> Result<V::Value, Self::Error>
@@ -57,7 +85,7 @@ impl<'de> serde::de::Deserializer<'de> for Deserializer<'de> {
     }
 }
 
-impl<'de> serde::de::MapAccess<'de> for Deserializer<'de> {
+impl<'de, A: Allocator> serde::de::MapAccess<'de> for Deserializer<'de, A> {
     type Error = Error;
 
     fn next_key_seed<K>(&mut self, seed: K) -> Result<Option<K::Value>, Self::Error>
@@ -1054,7 +1082,11 @@ impl<'de> serde::de::Deserializer<'de> for DeserializeParameterValue<'de> {
 
 #[cfg(test)]
 mod test {
+    use http_alloc::prelude::*;
+
     use super::*;
+
+    const ALLOC_SIZE: usize = 4096;
 
     #[test]
     fn deserialize_headers_simple() {
@@ -1073,7 +1105,8 @@ mod test {
             \r\n\
         ";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1101,7 +1134,8 @@ mod test {
             \
         ";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1122,7 +1156,8 @@ mod test {
 
         let mut lines = *b"Field-Value: -128\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1142,7 +1177,8 @@ mod test {
 
         let mut lines = *b"Field-Value: -32768\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1162,7 +1198,8 @@ mod test {
 
         let mut lines = *b"Field-Value: -2147483648\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1182,7 +1219,8 @@ mod test {
 
         let mut lines = *b"Field-Value: -9223372036854775808\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1202,7 +1240,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 255\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1222,7 +1261,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 65535\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1242,7 +1282,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 4294967295\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1262,7 +1303,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 18446744073709551615\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1282,7 +1324,8 @@ mod test {
 
         let mut lines = *b"Field-Value: +inf\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1302,7 +1345,8 @@ mod test {
 
         let mut lines = *b"Field-Value: -inf\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1322,7 +1366,8 @@ mod test {
 
         let mut lines = *b"Field-Value: c\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(headers, Ok(Headers { field_value: 'c' }))
     }
@@ -1338,7 +1383,8 @@ mod test {
 
         let mut lines = *b"Field-Value: \"Hello, World\"\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1358,7 +1404,8 @@ mod test {
 
         let mut lines = *b"Field-Value: \"Hello, World\"\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1379,7 +1426,8 @@ mod test {
 
         let mut lines = *b"Field-Value: \"Hello, World\"\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1428,7 +1476,8 @@ mod test {
 
         let mut lines = *b"Field-Value: \"Hello, World\"\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1457,7 +1506,8 @@ mod test {
             \
         ";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1479,7 +1529,8 @@ mod test {
 
         let mut lines = *b"Field-Value: \r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(headers, Ok(Headers { field_value: () }))
     }
@@ -1497,7 +1548,8 @@ mod test {
 
         let mut lines = *b"Field-Value: Value\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(headers, Ok(Headers { field_value: Value }))
     }
@@ -1516,7 +1568,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 42\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1537,7 +1590,8 @@ mod test {
 
         let mut lines = *b"Field-Value: \"Hello, World\"\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1557,7 +1611,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 42\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(headers, Ok(Headers { field_value: (42,) }))
     }
@@ -1575,7 +1630,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 42\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1596,7 +1652,8 @@ mod test {
 
         let mut lines = *b"Field-Value: ; a=1; b=2; c=3\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1624,7 +1681,8 @@ mod test {
 
         let mut lines = *b"Field-Value: data; a=1; b=2; c=3\r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1658,7 +1716,8 @@ mod test {
             Field-2: data; b=2\r\n\
             \r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1679,7 +1738,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 1, 2, 3, \r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1699,7 +1759,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 1, 2, 3, \r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,
@@ -1722,7 +1783,8 @@ mod test {
 
         let mut lines = *b"Field-Value: 1, 2, 3, \r\n\r\n";
 
-        let headers = from_mut_bytes(&mut lines);
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
 
         assert_eq!(
             headers,

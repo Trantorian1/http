@@ -10,92 +10,398 @@ use allocator_api2::vec::Vec;
 
 use super::error::*;
 
-pub(crate) fn validate<A: Allocator>(bytes: &[u8], alloc: A) -> Result<Vec<LineInfo, A>, Error> {
-    let mut search_crlf = memchr::memmem::find_iter(bytes, crate::constants::CRLF);
-    let mut info = Vec::new_in(alloc);
-    let mut start = 0;
+pub(crate) mod info {
+    use super::*;
 
-    while let Some(stop) = search_crlf.next() {
-        let field = &bytes[start..stop];
+    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub(crate) struct LineInfo {
+        pub start: usize,
+        pub stop: usize,
+        pub delim: usize,
+    }
 
-        if field.is_empty() {
-            if search_crlf.next().is_some() {
-                return Err(Error::MissingFieldDelimiter);
-            } else {
-                continue;
+    impl std::ops::Index<LineInfo> for [u8] {
+        type Output = [u8];
+
+        fn index(&self, index: LineInfo) -> &Self::Output {
+            &self[index.start..index.stop]
+        }
+    }
+
+    impl std::ops::Index<&LineInfo> for [u8] {
+        type Output = [u8];
+
+        fn index(&self, index: &LineInfo) -> &Self::Output {
+            &self[index.start..index.stop]
+        }
+    }
+
+    pub(crate) fn extract<A: Allocator>(
+        mut bytes: &[u8],
+        alloc: A,
+    ) -> Result<Vec<LineInfo, A>, Error> {
+        let mut info = Vec::new_in(alloc);
+        let mut offset = 0;
+
+        while !bytes.is_empty() && !bytes.starts_with(crate::constants::CRLF) {
+            match memchr::memmem::find(bytes, crate::constants::CRLF) {
+                None => return Err(Error::MissingCRLFDelimiter),
+
+                Some(crlf) => match memchr::memchr(b':', &bytes[..crlf]) {
+                    None => return Err(Error::MissingFieldDelimiter),
+                    Some(0) => return Err(Error::MissingFieldName),
+
+                    Some(field_delimiter) => {
+                        if let Some(c) = validate::is_legal_header_name(&bytes[..field_delimiter]) {
+                            return Err(Error::InvalidFieldName(c));
+                        }
+
+                        info.push(LineInfo {
+                            start: offset,
+                            stop: crlf + offset,
+                            delim: field_delimiter + offset,
+                        });
+
+                        offset += crlf + crate::constants::CRLF.len();
+                        bytes = &bytes[crlf + crate::constants::CRLF.len()..];
+                    },
+                },
             }
         }
 
-        let field_delimiter = match memchr::memchr(b':', field) {
-            Some(0) => return Err(Error::MissingFieldName),
-            Some(n) => start + n,
-            None => return Err(Error::MissingFieldDelimiter),
+        Ok(info)
+    }
+
+    pub(crate) fn sort<A: Allocator>(info: &mut [LineInfo], alloc: A) -> Result<(), Error> {
+        // Copied from glidesort's `glidesort_alloc_size`. We use 0 instead of SMALL_SORT (48) as
+        // glidesort does not allocate for small array sizes.
+        let n = info.len();
+        let tlen = core::mem::size_of::<std::mem::MaybeUninit<LineInfo>>();
+        let full_allowed = n.min(1024 * 1024 / tlen);
+        let half_allowed = (n / 2).min(1024 * 1024 * 1024 / tlen);
+        let eighth_allowed = n / 8;
+        let size = full_allowed.max(half_allowed).max(eighth_allowed).max(0);
+
+        // Keeps control of allocation by handling a custom scratch buffer to glidesort. This is
+        // mostly done to support static allocation via custom memory arenas.
+        let mut scratch = Vec::new_in(alloc);
+
+        match scratch.try_reserve_exact(size) {
+            Ok(_) => Ok(glidesort::sort_with_buffer(info, &mut scratch)),
+            Err(_) => Err(Error::OOM),
+        }
+    }
+}
+
+/// Header field validation logic.
+pub(crate) mod validate {
+    use super::*;
+
+    macro_rules! vchar {
+        () => {
+            0x21..=0x7E
         };
-
-        info.push(LineInfo {
-            start,
-            stop,
-            field_delimiter,
-        });
-
-        start = stop + crate::constants::CRLF.len();
     }
 
-    Ok(info)
-}
+    macro_rules! obs_text {
+        () => {
+            0x80..=0xFF
+        };
+    }
 
-pub(crate) fn sort<A: Allocator>(info: &mut [LineInfo], alloc: A) -> Result<(), Error> {
-    // Copied from glidesort's `glidesort_alloc_size`. We use 0 instead of SMALL_SORT (48) as
-    // glidesort does not allocate for small array sizes.
-    let n = info.len();
-    let tlen = core::mem::size_of::<std::mem::MaybeUninit<LineInfo>>();
-    let full_allowed = n.min(1024 * 1024 / tlen);
-    let half_allowed = (n / 2).min(1024 * 1024 * 1024 / tlen);
-    let eighth_allowed = n / 8;
-    let size = full_allowed.max(half_allowed).max(eighth_allowed).max(0);
+    macro_rules! field_vchar {
+        () => {
+            vchar!() | obs_text!()
+        };
+    }
 
-    // Keeps control of allocation by handling a custom scratch buffer to glidesort. This is
-    // mostly done to support static allocation via custom memory arenas.
-    let mut scratch = Vec::new_in(alloc);
+    macro_rules! quoted_pair {
+        () => {
+            b'\t' | b' ' | vchar!() | obs_text!()
+        };
+    }
 
-    match scratch.try_reserve_exact(size) {
-        Ok(_) => Ok(glidesort::sort_with_buffer(info, &mut scratch)),
-        Err(_) => Err(Error::OOM),
+    macro_rules! tchar {
+        () => {
+            b'!'
+            | b'#'
+            | b'$'
+            | b'%'
+            | b'&'
+            | b'\''
+            | b'*'
+            | b'+'
+            | b'-'
+            | b'.'
+            | b'^'
+            | b'_'
+            | b'`'
+            | b'|'
+            | b'~'
+            | b'0'..=b'9'
+            | b'a'..=b'z'
+            | b'A'..=b'Z'
+        };
+    }
+
+    /// HTTP header field names can be made up of any visible ASCII character (VCHAR), except for
+    /// delimiters (DQUOTE and "(),/:;<=>?@[\]{}").
+    ///
+    /// # ABNF
+    ///
+    /// ```text
+    /// field-name     = token
+    ///
+    /// token          = 1*tchar
+    ///
+    /// tchar          = "!" / "#" / "$" / "%" / "&" / "'" / "*"
+    ///                / "+" / "-" / "." / "^" / "_" / "`" / "|" / "~"
+    ///                / DIGIT / ALPHA
+    ///                ; any VCHAR, except delimiters
+    /// ```
+    ///
+    /// See [RFC9110] for more information.
+    ///
+    /// [RFC9110]: https://www.rfc-editor.org/info/rfc9110/#section-5.6.2
+    pub(crate) fn is_legal_header_name(bytes: &[u8]) -> Option<char> {
+        for c in bytes {
+            if !matches!(c, tchar!(),) {
+                return Some(char::from(*c));
+            }
+        }
+
+        None
+    }
+
+    /// HTTP header single field value elements cannot start nor end with any OWS, even when quoted,
+    /// and their inner bodies can be any combination of OWS and VCHAR.
+    ///
+    /// # ABNF
+    ///
+    /// ```text
+    /// field-value    = *field-content
+    /// field-content  = field-vchar
+    ///                  [ 1*( SP / HTAB / field-vchar ) field-vchar ]
+    /// field-vchar    = VCHAR / obs-text
+    /// obs-text       = %x80-FF
+    /// ```
+    pub(crate) fn is_legal_header_element(bytes: &[u8]) -> Option<char> {
+        if bytes.is_empty() {
+            return None;
+        }
+
+        if !matches!(bytes[0], field_vchar!()) {
+            return Some(char::from(bytes[0]));
+        }
+
+        if bytes.len() > 1 {
+            for c in &bytes[1..bytes.len() - 1] {
+                #[allow(clippy::unnested_or_patterns)]
+                if !matches!(c, field_vchar!() | b' ' | b'\t') {
+                    return Some(char::from(*c));
+                }
+            }
+        }
+
+        if !matches!(bytes[bytes.len() - 1], field_vchar!()) {
+            return Some(char::from(bytes[bytes.len() - 1]));
+        }
+
+        None
+    }
+
+    /// Checks for invalid quoted pairs.
+    ///
+    /// Since quotes are then checked against a field value element, we don't check the validity of
+    /// each individual character here since that will be done by [`is_legal_header_element`].
+    pub(crate) fn is_legal_header_quote(bytes: &[u8]) -> Option<char> {
+        let mut iter = bytes.iter();
+        while let Some(c) = iter.next() {
+            if c == &b'\\' {
+                match iter.next() {
+                    Some(quoted_pair!()) => (),
+                    Some(next) => return Some(char::from(*next)),
+                    None => unreachable!(
+                        "empty quoted pairs are not possible as the parser does not count \\\" as \
+                         a quote delimiter"
+                    ),
+                }
+            }
+        }
+
+        None
+    }
+
+    /// Header field value parameter keys and values can be composed of any combination of `tchar`s
+    /// (that is to say, any visible ASCII character except for delimiters), as long as they are non-empty.
+    pub(crate) fn is_legal_header_parameter(bytes: &[u8]) -> Option<char> {
+        for c in bytes {
+            if !matches!(c, tchar!()) {
+                return Some(char::from(*c));
+            }
+        }
+
+        None
+    }
+
+    /// '\' is not a legal `tchar`, so we have to fuse field parameter checks and quote pair checks
+    /// into a single function so they don't interfere with each other, otherwise this would cause a
+    /// parsing error as `\` is not normally a valid character in a header parameter.
+    pub(crate) fn is_legal_header_parameter_quote(bytes: &[u8]) -> Option<Error> {
+        let mut iter = bytes.iter();
+        while let Some(c) = iter.next() {
+            if c == &b'\\' {
+                match iter.next() {
+                    Some(quoted_pair!()) => continue,
+                    Some(next) => {
+                        return Some(Error::InvalidEscapeSequence(char::from(*next)));
+                    },
+                    None => unreachable!(
+                        "empty quoted pairs are not possible as the parser does not count \\\" as \
+                         a quote delimiter"
+                    ),
+                }
+            }
+
+            if !matches!(c, tchar!()) {
+                return Some(Error::InvalidFieldParameter(char::from(*c)));
+            }
+        }
+
+        None
+    }
+
+    pub(crate) fn is_legal_header_parameter_value(mut val: &mut [u8]) -> Result<&mut [u8], Error> {
+        val = ows::skip_ows_trailing(val);
+
+        if val.is_empty() {
+            return Err(Error::MissingParameterValue);
+        }
+
+        if val[0] == b'"' {
+            let Some(closing_quote) = quote::next_quote_valid(val, 1) else {
+                return Err(Error::MissingClosingQuote);
+            };
+
+            if closing_quote != val.len() - 1 {
+                return Err(Error::LeftoverBytes);
+            }
+
+            // Value can once again be empty after unquoting
+            val = &mut val[1..closing_quote];
+            if val.is_empty() {
+                return Err(Error::MissingParameterValue);
+            }
+
+            if let Some(err) = is_legal_header_parameter_quote(val) {
+                return Err(err);
+            }
+
+            let unpaired = quote::decode_quoted_pairs(val);
+            val = &mut val[..unpaired];
+        } else {
+            if let Some(c) = is_legal_header_parameter(val) {
+                return Err(Error::InvalidFieldParameter(char::from(c)));
+            }
+        }
+
+        Ok(val)
     }
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct LineInfo {
-    pub start: usize,
-    pub stop: usize,
-    pub field_delimiter: usize,
-}
+pub(crate) mod quote {
+    pub(crate) fn next_quote_valid(bytes: &[u8], offset: usize) -> Option<usize> {
+        let quotes = memchr::memchr_iter(b'"', &bytes[offset..]);
+        for quote in quotes {
+            if quote == 0 || bytes[offset + quote - 1] != b'\\' {
+                return Some(quote + offset);
+            }
+        }
 
-impl<const N: usize> std::ops::Index<LineInfo> for [u8; N] {
-    type Output = [u8];
+        None
+    }
 
-    fn index(&self, info: LineInfo) -> &Self::Output {
-        &self[info.start..info.stop]
+    pub(crate) fn next_unquoted(c: u8, bytes: &[u8]) -> Option<usize> {
+        let mut from = 0;
+
+        while let Some(pos_delimiter) = memchr::memchr(c, &bytes[from..]) {
+            if let Some(pos_quote_open) = next_quote_valid(bytes, from)
+                && let Some(pos_quote_close) = next_quote_valid(bytes, pos_quote_open + 1)
+                && pos_quote_open < pos_delimiter
+                && pos_delimiter < pos_quote_close
+            {
+                from = pos_quote_close + 1;
+                continue;
+            }
+
+            return Some(pos_delimiter);
+        }
+
+        None
+    }
+
+    pub(crate) fn decode_quoted_pairs(bytes: &mut [u8]) -> usize {
+        let mut from = 0;
+        let mut len = bytes.len();
+
+        while let Some(n) = memchr::memchr(b'\\', &bytes[from..]) {
+            bytes.copy_within(from + n + 1..len, from + n);
+            from += n + 1;
+            len -= 1;
+        }
+
+        len
     }
 }
 
-impl<const N: usize> std::ops::Index<&LineInfo> for [u8; N] {
-    type Output = [u8];
+pub(crate) mod ows {
+    #[inline]
+    pub(crate) fn skip_ows_all(bytes: &mut [u8]) -> &mut [u8] {
+        skip_ows_trailing(skip_ows_leading(bytes))
+    }
 
-    fn index(&self, info: &LineInfo) -> &Self::Output {
-        &self[info.start..info.stop]
+    #[inline]
+    pub(crate) fn skip_ows_leading(bytes: &mut [u8]) -> &mut [u8] {
+        let mut start = 0;
+        while start < bytes.len() && crate::constants::OWS.contains(&bytes[start]) {
+            start += 1;
+        }
+
+        &mut bytes[start..]
+    }
+
+    #[inline]
+    // TODO: make this return a start index instead
+    pub(crate) fn skip_ows_leading_immut(bytes: &[u8]) -> &[u8] {
+        let mut start = 0;
+        while start < bytes.len() && crate::constants::OWS.contains(&bytes[start]) {
+            start += 1;
+        }
+
+        &bytes[start..]
+    }
+
+    #[inline]
+    pub(crate) fn skip_ows_trailing(bytes: &mut [u8]) -> &mut [u8] {
+        let mut stop = bytes.len();
+        while stop > 0 && crate::constants::OWS.contains(&bytes[stop - 1]) {
+            stop -= 1;
+        }
+
+        &mut bytes[..stop]
     }
 }
 
 #[cfg(test)]
 mod test {
     use http_alloc::prelude::*;
+    use macro_util::prelude::*;
 
     use super::*;
 
     #[test]
-    fn sanitize() {
-        let mut lines = *b"\
+    fn info() {
+        const LINES: &[u8] = b"\
             Content-Type: text/plain\r\n\
             Example-Dates: \"Sat, 04 May 1996\"\r\n\
             Example-List: 1, 2, 3\r\n\
@@ -106,30 +412,40 @@ mod test {
         ";
 
         let alloc = Arena::new(4096).unwrap();
-        let mut info = validate(&mut lines, &alloc).unwrap();
+        let mut info = info::extract(LINES, &alloc).unwrap();
 
-        assert_eq!(&lines[&info[0]], b"Content-Type: text/plain");
-        assert_eq!(&lines[&info[1]], b"Example-Dates: \"Sat, 04 May 1996\"");
-        assert_eq!(&lines[&info[2]], b"Example-List: 1, 2, 3");
-        assert_eq!(&lines[&info[3]], b"Content-Length: 3");
-        assert_eq!(&lines[&info[4]], b"Example-List: 4, 5, 6");
-        assert_eq!(&lines[&info[5]], b"Example-Dates: \"Wed, 14 Sep 2005\"");
+        assert_utf8_eq!(&LINES[&info[0]], b"Content-Type: text/plain");
+        assert_utf8_eq!(&LINES[&info[1]], b"Example-Dates: \"Sat, 04 May 1996\"");
+        assert_utf8_eq!(&LINES[&info[2]], b"Example-List: 1, 2, 3");
+        assert_utf8_eq!(&LINES[&info[3]], b"Content-Length: 3");
+        assert_utf8_eq!(&LINES[&info[4]], b"Example-List: 4, 5, 6");
+        assert_utf8_eq!(&LINES[&info[5]], b"Example-Dates: \"Wed, 14 Sep 2005\"");
 
-        for LineInfo {
-            field_delimiter, ..
+        for info::LineInfo {
+            delim: field_delimiter,
+            ..
         } in &info
         {
-            let c = char::from(lines[*field_delimiter]);
+            let c = char::from(LINES[*field_delimiter]);
             assert_eq!(c, ':');
         }
 
-        sort(&mut info, &alloc).unwrap();
+        info::sort(&mut info, &alloc).unwrap();
 
-        assert_eq!(&lines[&info[0]], b"Content-Type: text/plain");
-        assert_eq!(&lines[&info[1]], b"Example-Dates: \"Sat, 04 May 1996\"");
-        assert_eq!(&lines[&info[5]], b"Example-Dates: \"Wed, 14 Sep 2005\"");
-        assert_eq!(&lines[&info[2]], b"Example-List: 1, 2, 3");
-        assert_eq!(&lines[&info[4]], b"Example-List: 4, 5, 6");
-        assert_eq!(&lines[&info[3]], b"Content-Length: 3");
+        assert_utf8_eq!(&LINES[&info[0]], b"Content-Type: text/plain");
+        assert_utf8_eq!(&LINES[&info[1]], b"Example-Dates: \"Sat, 04 May 1996\"");
+        assert_utf8_eq!(&LINES[&info[5]], b"Example-Dates: \"Wed, 14 Sep 2005\"");
+        assert_utf8_eq!(&LINES[&info[2]], b"Example-List: 1, 2, 3");
+        assert_utf8_eq!(&LINES[&info[4]], b"Example-List: 4, 5, 6");
+        assert_utf8_eq!(&LINES[&info[3]], b"Content-Length: 3");
+    }
+
+    #[test]
+    fn quoted_pair_decode() {
+        let mut input = *b"\\\"el\\ement\\\"";
+        let n = quote::decode_quoted_pairs(&mut input);
+
+        assert_eq!(n, input.len() - 3);
+        assert_utf8_eq!(&input[..n], b"\"element\"");
     }
 }
