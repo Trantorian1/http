@@ -155,7 +155,7 @@ Section 1 notes:
   (default + nightly). Re-run the CLI at the end of Section 3 once the workspace compiles.
 - `http_alloc` has no kani harnesses.
 
-## Section 2 — `http_primitives`: Vec-owning growable `Buffer`
+## Section 2 — `http_primitives`: Vec-owning growable `Buffer` ✅ DONE
 
 - [x] `Cargo.toml`: add `allocator-api2.workspace = true`; add `[features] nightly = []`.
       DEVIATION: no `http_alloc` dev-dependency — features cannot forward to dev-deps, so under
@@ -191,6 +191,17 @@ Section 1 notes:
       public API — `capacity()` is len-based; retention is a Vec implementation detail.)
 - [x] Gate: `cargo test -p http_primitives` (+ `--features nightly`) pass (25 unit + 9 doc each);
       clippy + `cargo doc` + fmt clean in both modes.
+
+Section 2 notes:
+
+- kani: `buf_read_harness` proof did not complete within the 5-minute limit (bolero generation +
+  heap reasoning under symbolic execution is expensive); SKIPPED per project rule. The bolero
+  `check!` harnesses run bounded under `cargo test` and pass in both modes. The `cargo bolero`
+  CLI stays blocked by the broken `http_1` baseline until Section 3 lands.
+- SCOPE PULL-FORWARD: the `http_1` server example must be updated together with the Section 3
+  server rewrite — `cargo test` builds examples, so leaving it on the old `Server::new` signature
+  would keep `cargo test -p http_1` red. Section 5 keeps the client example, doc sweep, and the
+  regression test.
 
 ## Section 3 — `http_1`: Cargo wiring + server
 
