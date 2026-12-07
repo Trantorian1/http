@@ -1,0 +1,206 @@
+# Implementation Plan: Arena-backed per-request buffers for `http_1`
+
+Replace the caller-provided global backing buffers (`global_buffer_request`,
+`global_buffer_response`, `global_buffer_url` on `Server`; the two local buffers on
+`Client`) with buffers that are **created per request from an `http_alloc::Arena`**
+owned by `Server`/`Client` themselves.
+
+This plan is self-contained: it captures the agreed design so it can be applied
+top-to-bottom without additional context. Check items off as they are completed.
+
+---
+
+## Locked design decisions
+
+1. **Per-request buffer recreation** — `Server`/`Client` do NOT own persistent
+   buffers. Each `process()`/`request()`/`response()` call creates fresh buffers
+   backed by the arena; they are dropped at the end of the request, so the arena
+   recycles the same space via LIFO pops (footprint = largest single request).
+   - Rationale: first growth of an empty Vec is always a fresh arena `allocate`
+     (no copy); mid-request growths chain in place at the arena head because the
+     sequential flow (parse request → join URL → write response) never interleaves
+     other allocations. Steady state: zero growth, zero copies. Persistent buffers
+     would instead orphan arena blocks on every growth (the arena never reclaims).
+2. **Concrete `Arena`, no `Allocator` generics** — `Server`/`Client` are not
+   generic over `A`. `Server::new(size: usize) -> Result<Self, std::io::Error>`
+   creates `Arena::new(size)` internally (mirrors `Arena::new`'s error style).
+   The earlier "Global as default allocator" requirement is superseded: the server
+   path is Arena-only. `http_primitives::Buffer` stays generic over `A: Allocator`
+   (primitives remain allocator-agnostic); the server path instantiates it with
+   `&Arena`.
+3. **`http_primitives::Buffer` becomes Vec-owning and growable** — required because
+   a borrowed `&mut [u8]` view physically cannot grow mid-parse.
+   `Buffer<'data, Mode>` (backing: `&'data mut [u8]`) → `Buffer<A: Allocator, Mode>`
+   (backing: `Vec<u8, A>`). The `'data` lifetime disappears from all `http_1`
+   types; a single `'buf` (request duration) remains.
+4. **Allocation/drop order per request** — allocation: request (first parse
+   growth) → url (lazy resize at join) → response (first write growth). Drops MUST
+   run in reverse: response → url → request. `RequestHandle` fields are declared in
+   that reverse order (auto-drop backstop), and `respond()` drops them explicitly
+   in order before asserting.
+5. **Runtime leak assertion** — new `Arena::is_empty()` (head returned to region
+   start). At the end of `respond()`, after the ordered drops:
+   `assert!(self.arena.is_empty())` — unconditional, house style. Any ordering
+   regression leaks a block and panics on the very first request.
+6. **Error mapping** — allocation failure (arena exhaustion) on the read side
+   (growth) and on the URL resize → `Status::ContentTooLarge` (413). Replaces the
+   current `is_full → ContentTooLarge` behavior. Write side: see 7. No new `Status`
+   variant.
+7. **Write side must grow** — an empty write buffer is an infinite loop in the
+   current `BufWriter::write`/`append_to` (capacity 0 → partition-flush copies
+   nothing → loop). `append_to` grows to fit each write (try_reserve → extend →
+   copy); on growth failure mid-stream it falls back to partition-flush with the
+   existing capacity (safe once capacity > 0). A first-ever write failing (arena
+   already exhausted) surfaces as an `io::Error` (write_out returns `io::Result`;
+   `respond` already logs it). No signature ripples.
+8. **`clear()` = truncate** (`backing.clear()`, capacity retained) — no zero-fill
+   sweep. The window invariant already makes stale reads impossible; resized
+   regions are zeroed anyway. This is load-bearing for arena recycling (a
+   reallocating clear would re-grow per request).
+9. **Drop-clear impls removed** — `RequestHandle` (server), `RequestLine` and
+   `ResponseInfo` (client): fresh per-request buffers cannot contain past data;
+   `read_in`/`write_out` still clear at start. Update the docs that tout clearing.
+10. **`itoa` → `lexical-core`** — `server/response.rs` formats `content_length`
+    with `lexical_core::write(len, &mut [0u8; usize::FORMATTED_SIZE_DECIMAL])`
+    (`lexical_core::FormattedSize` in scope). `lexical-core` is already a dependency;
+    NO new crate is added. The digit buffer is a stack temporary (same role
+    `itoa::Buffer` played).
+11. **URL handling** — joined-result buffer: `Vec<u8, &Arena>`, created empty in
+    `process()`, resized lazily at join time to a crate-private `URL_CAPACITY`
+    const (4 KB, matching the current example). Resize failure → `ContentTooLarge`.
+    The hidden `[0; 1024]` base backing in `Request::process` STAYS a stack array
+    (TODO-marked WIP, not one of the three globals) — future cleanup when
+    `http_url` gets the Allocator API.
+12. **`Client` symmetric** — `Client::new(size) -> Result<Self, io::Error>` owning
+    an `Arena`; per-call buffers; same leak-assertion pattern where the lifecycle
+    end is explicit.
+13. **Examples & docs use `Arena`** — `Server::new(96 * KB).unwrap()` style;
+    all "stack-based"/"stack-allocated" phrasing reworded; `http_primitives`
+    doctests use `Arena` too (http_alloc as dev-dependency).
+14. **Feature wiring** (mirrors `http_headers`):
+    - `http_primitives`: new `nightly = []` feature + `#![cfg_attr(feature = "nightly", feature(allocator_api))]` + cfg-switched `Vec`/`Allocator` imports; `allocator-api2` dependency.
+    - `http_1`: `nightly = ["http_alloc/nightly", "http_primitives/nightly"]`; `allocator-api2` dependency (needed to spell `Vec<u8, &Arena>`); `http_alloc` becomes a REGULAR dependency (Server owns an Arena); same cfg_attr + cfg-switched Vec import in lib.rs.
+    - The chain keeps `Arena`'s `Allocator` trait implementation consistent across crates in both modes.
+15. **Growth policy** — crate-private floor constant (8 KB, from `http_primitives`
+    `size::KB`); geometric doubling above the floor:
+    `target = max(len + needed, capacity * 2, FLOOR)`; `try_reserve(target - len)`
+    then `resize(target, 0)` (infallible after a successful reserve — the
+    "try_reserve first, then write" pattern). Growth errors map to
+    `ContentTooLarge` via `map_err(|_| …)` (the error type is never named, so
+    `TryReserveError` vs `AllocError` drift between allocator-api2 and std nightly
+    cannot bite). Bulk-reserve tuning is a future optimization.
+
+### Verified API facts (checked 2026-12-07)
+
+- `allocator-api2` 0.4: `Vec::try_reserve(&mut self, additional) -> Result<(), TryReserveError>`;
+  `Vec::resize(&mut self, new_len, value) -> ()`; `Allocator::allocate -> Result<NonNull<[u8]>, AllocError>`
+  (matches `http_alloc`'s arena impl, which compiles on both nightly and stable paths).
+- `lexical-core` 1.0.6: `lexical_core::write(value, &mut buf)` returns the written
+  slice; size buffers with `T::FORMATTED_SIZE_DECIMAL` (panics if too small — the
+  const guarantees sufficiency).
+- `ByteStream` (http_primitives) implements `Read + Write` — usable as the mock
+  stream for server tests.
+- `http_1` currently DOES NOT COMPILE: `server/response.rs` uses `itoa`, which is
+  in no Cargo.toml. The lexical-core swap (item 10) is also the baseline fix.
+- `http_headers`' clippy baseline has 19 pre-existing `visitor`-shadowed errors —
+  unrelated to this work; capture per-crate baselines in Section 0.
+
+### Key invariants (summary)
+
+- Allocation order per request: **request → url → response**; drop order: **response → url → request**.
+- After `respond()` (and client equivalents): `arena.is_empty() == true`.
+- `window.start ≤ window.end ≤ backing.len()` after every buffer operation.
+- `clear()` never reallocates.
+- Allocation failure → `Status::ContentTooLarge` (read/url paths); write path → partition-flush fallback, then `io::Error` only if even that is impossible.
+
+---
+
+## Section 0 — Baseline
+
+- [ ] Create a working branch off `main` (suggested: `refactor/server-arena-buffers`; rename as preferred).
+- [ ] Record `cargo test`/`cargo clippy` baselines for `http_alloc`, `http_primitives` (both green; note any warnings).
+- [ ] Confirm `cargo check -p http_1` fails ONLY with the `itoa` E0433 (expected broken baseline).
+
+## Section 1 — `http_alloc`: `Arena::is_empty`
+
+- [ ] Add `pub fn is_empty(&self) -> bool` to `Arena` in `http_alloc/src/arena.rs`:
+      `self.head.get().addr().get() == self.alloc.as_range().start`, with a doc
+      comment ("no outstanding allocations remain / head back at its original position").
+- [ ] Unit tests: fresh arena is empty; after `allocate` → not empty; after LIFO
+      `deallocate` → empty again; non-LIFO free → still not empty.
+- [ ] Gate: `cargo test -p http_alloc` and `--features nightly` pass; `cargo clippy -p http_alloc` clean vs baseline.
+
+## Section 2 — `http_primitives`: Vec-owning growable `Buffer`
+
+- [ ] `Cargo.toml`: add `allocator-api2.workspace = true`; add `[features] nightly = []`; add `http_alloc` as dev-dependency (doctests).
+- [ ] `lib.rs`: `#![cfg_attr(feature = "nightly", feature(allocator_api))]`; cfg-switched imports (`std` vs `allocator_api2`) for `Vec`, `Allocator`, `Global` as needed.
+- [ ] Rework `Buffer` (mem/buffer/mod.rs):
+  - [ ] `pub struct Buffer<A: Allocator, Mode> { backing: Vec<u8, A>, window: Range<usize>, _phantom: PhantomData<Mode> }`; aliases `BufferForReading<A> = Buffer<A, read::ReadIn>`, `BufferForWriting<A> = Buffer<A, write::WriteOut>`.
+  - [ ] `new(alloc: A)` — empty Vec, no zero-fill, no non-empty assert.
+  - [ ] `pre_populate(backing: Vec<u8, A>)` — window `0..len` (test helper).
+  - [ ] `capacity()`/`len()`/`is_empty()` adapted to the Vec (usable range = `backing.len()`); remove/repurpose `is_full` as growth replaces it.
+  - [ ] `clear()` — truncate (`backing.clear()`) + window reset; post-state asserted.
+  - [ ] Private growth helper: `grow(&mut self, needed: usize) -> Result<(), Status>` implementing the locked policy (floor + doubling, `try_reserve` → `resize`, `map_err(|_| Status::ContentTooLarge)`). Crate-private `GROWTH_FLOOR` const (8 KB).
+  - [ ] Keep `AsRef<[u8]>`, `Index` impls, `Debug` (no `A` bounds needed); satisfy `missing_debug_implementations`.
+- [ ] `BufReader` (mem/buffer/read.rs):
+  - [ ] Drop `'data` from `BufReader`/`read_in` signatures; `A` flows through the `Buffer` type.
+  - [ ] `append_from`: grow-when-full (via helper) instead of relying on fixed capacity; read into the secured span; assert `bytes_read ≤` room.
+  - [ ] `read` loop: growth failure → `ContentTooLarge`; io error → `Status::internal`; 0 bytes → `RequestTimetout` (remove the `is_full` early-return).
+  - [ ] Layer-1 asserts: window bounds after `process`/`append_from`/`clear` (house style `assert_le!`/`assert_leq!`, unconditional).
+- [ ] `BufWriter` (mem/buffer/write.rs):
+  - [ ] `append_to`: grow-to-fit per write (helper); on growth failure fall back to today's partition-flush with existing capacity; capacity-0 + growth failure → `io::Error` (e.g. `io::Error::other`).
+  - [ ] `write`/`write_out`/`flush`: signatures lose `'data`; asserts on window bounds.
+- [ ] Doctests: rewrite all `Buffer`/`read_in`/`write_out` examples for the new API using `Arena` (dev-dependency).
+- [ ] `invariants.rs` (kani/bolero harnesses): rework for the Vec-based buffer — prefer `pre_populate` with a sized Vec (no growth) so proofs stay allocation-free; cover growth paths with regular unit tests instead.
+- [ ] Unit tests: read/write beyond the floor triggers growth and stays correct; `clear` retains capacity; exhaustion of a tiny `Arena` maps to `ContentTooLarge`; window invariants hold.
+- [ ] Gate: `cargo test -p http_primitives` (+ `--features nightly`) pass; clippy/fmt clean vs baseline.
+
+## Section 3 — `http_1`: Cargo wiring + server
+
+- [ ] `Cargo.toml`: `http_alloc.workspace = true` (regular dep), `allocator-api2.workspace = true`; `[features] nightly = ["http_alloc/nightly", "http_primitives/nightly"]`.
+- [ ] `lib.rs`: `#![cfg_attr(feature = "nightly", feature(allocator_api))]`; cfg-switched `Vec` import; reword crate docs (Arena-backed per-request buffers; drop "stack-based allocations" phrasing).
+- [ ] `server/mod.rs`:
+  - [ ] `pub struct Server { arena: Arena }`; `new(size: usize) -> Result<Self, std::io::Error>` via `Arena::new(size)?`.
+  - [ ] `process<'stream, RW>(&'stream mut self, stream) -> RequestHandle<'_, 'stream, RW>` — keeps `&mut self` (prevents two live handles interleaving arena allocations).
+  - [ ] `RequestHandle` fields declared in reverse allocation order: `buffer_response`, `buffer_url`, `buffer_request` (+ `arena: &Arena` for the assertion, + `stream`); buffers created empty over `&self.arena`.
+  - [ ] `respond`: parse → callback → **explicit ordered drops (response → url → request)** → `assert!(self.arena.is_empty(), …)` with a diagnostic message.
+  - [ ] Remove the `Drop` impl; update `Debug` and docs (remove "# Drop" section; document per-request lifecycle, ordering requirement, and the assertion).
+- [ ] `server/request.rs`:
+  - [ ] `Request<'buf, 'reader, R>` over `&'buf mut BufferForReading<&Arena>` + `&'buf mut Vec<u8, &Arena>` (url) + stream; `RequestInfo<'buf> { method: &'buf [u8], target: Url<'buf> }`.
+  - [ ] `process()`: lazy URL resize to crate-private `URL_CAPACITY` (4 KB) via try_reserve+resize; failure → `ContentTooLarge`; keep the `[0; 1024]` stack base (item 11); join → `Url<'buf>`.
+- [ ] `server/response.rs`:
+  - [ ] `Response<'buf, W>` (no `'data`); `send()` unchanged otherwise.
+  - [ ] Replace `itoa` with `lexical_core::write` (item 10) — this also fixes the broken baseline build.
+- [ ] Gate: `cargo check`/`cargo test -p http_1` (+ `--features nightly`) compile and pass; clippy/fmt clean vs baseline.
+
+## Section 4 — `http_1`: client (symmetric)
+
+- [ ] `client/mod.rs`: `Client { arena: Arena }`; `new(size) -> Result<Self, io::Error>`; `request()`/`response()` create per-call buffers over `&self.arena`.
+- [ ] `client/request.rs`: `Request`/`RequestLine` carry the per-call write buffer through the chain (moved, not borrowed); `send()` completes with the explicit ordered drop + `arena.is_empty()` assertion (single buffer — order trivial); remove the `Drop` impl + update docs.
+- [ ] `client/response.rs`: `Response` owns the per-call read buffer; `process()` returns `ResponseInfo` which **owns** the buffer (+ `&Arena`); `protocol()`/`status()` index on demand (no stored slices, no self-reference); `ResponseInfo::drop` uses the `Option`-take pattern: take the buffer out, drop it, then assert `is_empty()`.
+- [ ] Gate: `cargo check`/`cargo test -p http_1` (+ nightly) pass; clippy/fmt clean.
+
+## Section 5 — Examples, docs, regression tests
+
+- [ ] `examples/server.rs`: replace the three `vec![0; …]` buffers with `Server::new(96 * KB).unwrap()`; remove now-unused imports; rest of the example unchanged.
+- [ ] `examples/client.rs`: `Client::new(96 * KB).unwrap()`.
+- [ ] Doc sweep: every buffer-related doc example uses `Arena`; remove "stack-allocated"/"stack-based" phrasing; document the per-request lifecycle, the reverse-drop-order requirement, and the `is_empty` assertion; reword the "spawn across threads" note (each thread owns its own `Server`/arena — the arena is single-threaded).
+- [ ] Regression test in `http_1`: drive ~100 request cycles through `Server::process(...).respond(...)` with `ByteStream` input against a SMALL arena (e.g. 32 KB — exhausts quickly if anything leaks); each cycle must succeed and the in-`respond` assertion catches any drop-order regression on cycle 1.
+- [ ] Gate: `cargo build --examples -p http_1` and `cargo test -p http_1` (+ nightly) pass.
+
+## Section 6 — Full verification & wrap-up
+
+- [ ] `cargo test` for `http_alloc`, `http_primitives`, `http_1` — each on default AND `nightly` features.
+- [ ] `cargo clippy --all-targets` diff vs Section 0 baselines — zero NEW diagnostics (note: `http_headers`' 19 pre-existing `visitor`-shadow errors are out of scope).
+- [ ] `cargo fmt --all -- --check` clean.
+- [ ] Optionally smoke-run `examples/server.rs` against `curl` (GET /, /echo/…, 404 path) for behavioral confirmation.
+- [ ] Commit (Conventional Commits, `refactor(...)`/`feat(...)` scope per change set as agreed with the user) and push when directed.
+
+---
+
+## Out of scope (future work, noted only)
+
+- `[0; 1024]` URL base → proper backing once `http_url` gets an Allocator API.
+- Bulk-reserve tuning of the growth policy.
+- Porting `http_url` (`Url::new`/`join` taking `&mut [u8]`) to the Allocator API.
+- `http_headers` integration into the request pipeline (separate effort).
