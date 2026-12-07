@@ -2,6 +2,7 @@
 //!
 //! [`Server`]: crate::Server
 
+use http_alloc::arena::Arena;
 use http_primitives::prelude::*;
 
 mod request;
@@ -14,21 +15,21 @@ pub use response::*;
 ///
 /// [stream]: std::net::TcpStream
 #[derive(Debug)]
-pub struct Client<'data> {
-    local_request_buffer: BufferForWriting<'data>,
-    local_response_buffer: BufferForReading<'data>,
+pub struct Client {
+    arena: Arena,
 }
 
-impl<'data> Client<'data> {
-    /// Creates a new client instance.
-    pub fn new(
-        local_request_buffer: &'data mut [u8],
-        local_response_buffer: &'data mut [u8],
-    ) -> Self {
-        Self {
-            local_request_buffer: BufferForWriting::new(local_request_buffer),
-            local_response_buffer: BufferForReading::new(local_response_buffer),
-        }
+impl Client {
+    /// Creates a new client instance, reserving `size` bytes of arena memory for per-request
+    /// buffers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an I/O error if the arena cannot be allocated.
+    pub fn new(size: usize) -> Result<Self, std::io::Error> {
+        Ok(Self {
+            arena: Arena::new(size)?,
+        })
     }
 
     /// Initializes a new request builder.
@@ -37,8 +38,8 @@ impl<'data> Client<'data> {
     pub fn request<'buf, 'writer, W: std::io::Write>(
         &'buf mut self,
         stream: &'writer mut W,
-    ) -> Request<'buf, 'data, 'writer, W> {
-        Request::new(&mut self.local_request_buffer, stream)
+    ) -> Request<'buf, 'writer, W> {
+        Request::new(&self.arena, BufferForWriting::new(&self.arena), stream)
     }
 
     /// Initializes a new byte stream decoder which can be used to parse [`Server`] responses.
@@ -47,7 +48,7 @@ impl<'data> Client<'data> {
     pub fn response<'buf, 'reader, R: std::io::Read>(
         &'buf mut self,
         stream: &'reader mut R,
-    ) -> Response<'buf, 'data, 'reader, R> {
-        Response::new(&mut self.local_response_buffer, stream)
+    ) -> Response<'buf, 'reader, R> {
+        Response::new(BufferForReading::new(&self.arena), stream)
     }
 }

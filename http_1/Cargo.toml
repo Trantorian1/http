@@ -7,10 +7,17 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+nightly = ["http_alloc/nightly", "http_primitives/nightly"]
+
 [dependencies]
 # http
 http_primitives.workspace = true
 http_url.workspace = true
+http_alloc.workspace = true
+
+# Allocation
+allocator-api2.workspace = true
 
 # Logging
 tracing.workspace = true

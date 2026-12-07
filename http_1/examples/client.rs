@@ -31,9 +31,7 @@ fn main() {
 
     tracing::info!("Connected to `example.com`");
 
-    let mut local_request_buffer = vec![0; 16 * KB].into_boxed_slice();
-    let mut local_response_buffer = vec![0; 64 * KB].into_boxed_slice();
-    let mut client = Client::new(&mut local_request_buffer, &mut local_response_buffer);
+    let mut client = Client::new(96 * KB).unwrap();
 
     // == Main TCP data loop =======================================================================
 

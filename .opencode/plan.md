@@ -194,39 +194,67 @@ Section 1 notes:
 
 Section 2 notes:
 
-- kani: `buf_read_harness` proof did not complete within the 5-minute limit (bolero generation +
-  heap reasoning under symbolic execution is expensive); SKIPPED per project rule. The bolero
-  `check!` harnesses run bounded under `cargo test` and pass in both modes. The `cargo bolero`
-  CLI stays blocked by the broken `http_1` baseline until Section 3 lands.
+- kani: proofs are run by the user on their own device — NOT run here (user instruction).
+  For the record: `buf_read_harness` was attempted twice (5-minute limit, then a 20-minute
+  budget) and failed with "CBMC appears to have run out of memory" (symbolic reasoning over
+  `io::Error` repr + Vec heap + bolero generation). The bolero `check!` harnesses run bounded
+  under `cargo test` and pass in both modes.
 - SCOPE PULL-FORWARD: the `http_1` server example must be updated together with the Section 3
   server rewrite — `cargo test` builds examples, so leaving it on the old `Server::new` signature
   would keep `cargo test -p http_1` red. Section 5 keeps the client example, doc sweep, and the
   regression test.
 
-## Section 3 — `http_1`: Cargo wiring + server
+## Section 3 — `http_1`: Cargo wiring + server ✅ DONE
 
-- [ ] `Cargo.toml`: `http_alloc.workspace = true` (regular dep), `allocator-api2.workspace = true`; `[features] nightly = ["http_alloc/nightly", "http_primitives/nightly"]`.
-- [ ] `lib.rs`: `#![cfg_attr(feature = "nightly", feature(allocator_api))]`; cfg-switched `Vec` import; reword crate docs (Arena-backed per-request buffers; drop "stack-based allocations" phrasing).
-- [ ] `server/mod.rs`:
-  - [ ] `pub struct Server { arena: Arena }`; `new(size: usize) -> Result<Self, std::io::Error>` via `Arena::new(size)?`.
-  - [ ] `process<'stream, RW>(&'stream mut self, stream) -> RequestHandle<'_, 'stream, RW>` — keeps `&mut self` (prevents two live handles interleaving arena allocations).
-  - [ ] `RequestHandle` fields declared in reverse allocation order: `buffer_response`, `buffer_url`, `buffer_request` (+ `arena: &Arena` for the assertion, + `stream`); buffers created empty over `&self.arena`.
-  - [ ] `respond`: parse → callback → **explicit ordered drops (response → url → request)** → `assert!(self.arena.is_empty(), …)` with a diagnostic message.
-  - [ ] Remove the `Drop` impl; update `Debug` and docs (remove "# Drop" section; document per-request lifecycle, ordering requirement, and the assertion).
-- [ ] `server/request.rs`:
-  - [ ] `Request<'buf, 'reader, R>` over `&'buf mut BufferForReading<&Arena>` + `&'buf mut Vec<u8, &Arena>` (url) + stream; `RequestInfo<'buf> { method: &'buf [u8], target: Url<'buf> }`.
-  - [ ] `process()`: lazy URL resize to crate-private `URL_CAPACITY` (4 KB) via try_reserve+resize; failure → `ContentTooLarge`; keep the `[0; 1024]` stack base (item 11); join → `Url<'buf>`.
-- [ ] `server/response.rs`:
-  - [ ] `Response<'buf, W>` (no `'data`); `send()` unchanged otherwise.
-  - [ ] Replace `itoa` with `lexical_core::write` (item 10) — this also fixes the broken baseline build.
-- [ ] Gate: `cargo check`/`cargo test -p http_1` (+ `--features nightly`) compile and pass; clippy/fmt clean vs baseline.
+- [x] `Cargo.toml`: `http_alloc.workspace = true` (regular dep), `allocator-api2.workspace = true`; `[features] nightly = ["http_alloc/nightly", "http_primitives/nightly"]`.
+- [x] `lib.rs`: `#![cfg_attr(feature = "nightly", feature(allocator_api))]`; cfg-switched `Vec`
+      import (per-module, codebase pattern); crate docs reworded ("arena-backed per-request
+      buffers" replaces "stack-based allocations").
+- [x] `server/mod.rs`:
+  - [x] `pub struct Server { arena: Arena }`; `new(size: usize) -> Result<Self, std::io::Error>` via `Arena::new(size)?`.
+  - [x] `process<'buf, 'stream, RW>(&'buf mut self, stream) -> RequestHandle<'buf, 'stream, RW>` — keeps `&mut self` (prevents two live handles interleaving arena allocations).
+  - [x] `RequestHandle` fields declared in reverse allocation order: `buffer_response`, `buffer_url`, `buffer_request` (+ `arena: &Arena` for the assertion, + `stream`); buffers created empty over `&self.arena`.
+  - [x] `respond`: parse → callback → **explicit ordered drops (response → url → request)** → `assert!(self.arena.is_empty(), …)` with a diagnostic message + `# Panics` docs.
+  - [x] Remove the `Drop` impl; update `Debug` and docs (remove "# Drop" section; document per-request lifecycle, ordering requirement, and the assertion).
+- [x] `server/request.rs`:
+  - [x] `Request<'buf, 'arena, 'reader, R>` over `&'buf mut BufferForReading<&'arena Arena>` +
+        `&'buf mut Vec<u8, &'arena Arena>` (url) + stream; `RequestInfo<'buf> { method: &'buf [u8], target: Url<'buf> }`.
+        NOTE: the two-lifetime split is load-bearing — `'buf` is the short reborrow scoped to
+        `respond` (the `RequestInfo` slices borrow handle-owned memory, which dies when the handle
+        is consumed), `'arena` is the handle's arena lifetime carried inside the buffer types.
+  - [x] `process()`: lazy URL resize to crate-private `URL_CAPACITY` (4 KB) via try_reserve+resize; failure → `ContentTooLarge`; keep the `[0; 1024]` stack base (item 11); join → `Url<'buf>`.
+- [x] `server/response.rs`:
+  - [x] `Response<'buf, 'arena, W>` (no `'data`); `send()` unchanged otherwise. Stream is passed
+        as a reborrow (`&mut *self.stream`) in `respond` so buffer/stream lifetimes unify.
+  - [x] Replace `itoa` with `lexical_core::write` (item 10) — this also fixes the broken baseline build.
+- [x] Gate: `cargo check`/`cargo test -p http_1` (+ `--features nightly`) compile and pass; clippy/fmt clean vs baseline.
 
-## Section 4 — `http_1`: client (symmetric)
+## Section 4 — `http_1`: client (symmetric) ✅ DONE
 
-- [ ] `client/mod.rs`: `Client { arena: Arena }`; `new(size) -> Result<Self, io::Error>`; `request()`/`response()` create per-call buffers over `&self.arena`.
-- [ ] `client/request.rs`: `Request`/`RequestLine` carry the per-call write buffer through the chain (moved, not borrowed); `send()` completes with the explicit ordered drop + `arena.is_empty()` assertion (single buffer — order trivial); remove the `Drop` impl + update docs.
-- [ ] `client/response.rs`: `Response` owns the per-call read buffer; `process()` returns `ResponseInfo` which **owns** the buffer (+ `&Arena`); `protocol()`/`status()` index on demand (no stored slices, no self-reference); `ResponseInfo::drop` uses the `Option`-take pattern: take the buffer out, drop it, then assert `is_empty()`.
-- [ ] Gate: `cargo check`/`cargo test -p http_1` (+ nightly) pass; clippy/fmt clean.
+Sections 3+4 were implemented as ONE atomic migration: the client and server are coupled through
+the new `Buffer` API — a half-migrated `http_1` cannot compile.
+
+- [x] `client/mod.rs`: `Client { arena: Arena }`; `new(size) -> Result<Self, io::Error>`; `request()`/`response()` create per-call buffers over `&self.arena`.
+- [x] `client/request.rs`: `Request`/`RequestLine` carry the per-call write buffer through the chain (moved, not borrowed); `send(mut self)` completes with the explicit drop + `arena.is_empty()` assertion (single buffer — order trivial); remove the `Drop` impl + update docs.
+- [x] `client/response.rs`: `Response` owns the per-call read buffer; `process(mut self)` returns
+      `ResponseInfo` which **owns** the buffer; `protocol()`/`status()` index on demand (no stored
+      slices, no self-reference). DEVIATION: no `Option`-take `Drop` assertion — a single buffer
+      has no ordering hazard, and `Option` would leak awkward `None` branches into the public
+      `protocol()`/`status()` accessors; the buffer is reclaimed automatically on drop.
+- [x] Gate: `cargo check`/`cargo test -p http_1` (+ nightly) pass; clippy/fmt clean.
+
+Sections 3+4 notes:
+
+- Found and migrated a previously-unnoticed integration test `http_1/tests/server.rs` (old API) —
+  it exercises client → stream → server → response end-to-end and thereby validates the LIFO
+  reclamation live (the `respond` `is_empty` assertion held). Added
+  `#![allow(clippy::unwrap_used, clippy::expect_used)]` to match the examples' pattern.
+- `Arena` is imported as `http_alloc::arena::Arena` — `http_alloc` has no crate-root re-export
+  (unlike `http_primitives`).
+- Fixed pre-existing `missing_docs` warnings surfaced now that `http_1` compiles for the first
+  time (`content.rs`, `headers.rs`, `Response::with_content`).
+- The server example update was pulled forward into this migration (Section 2 note): `cargo test`
+  builds examples, so a stale example signature would keep the crate red.
 
 ## Section 5 — Examples, docs, regression tests
 

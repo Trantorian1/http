@@ -1,4 +1,5 @@
 #![allow(missing_docs)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use http_1::prelude::*;
 use http_primitives::*;
@@ -9,9 +10,7 @@ fn get_origin_200_ok() {
     let mut stream_backing = [0; 1024];
     let mut stream = ByteStream::new(&mut stream_backing);
 
-    let mut local_request_buffer = [0; 1024];
-    let mut local_response_buffer = [0; 1024];
-    let mut client = Client::new(&mut local_request_buffer, &mut local_response_buffer);
+    let mut client = Client::new(16 * KB).unwrap();
 
     client
         .request(&mut stream)
@@ -20,15 +19,7 @@ fn get_origin_200_ok() {
         .send()
         .expect("send should not fail");
 
-    let mut global_buffer_request = [0; 1024];
-    let mut global_buffer_response = [0; 1024];
-    let mut global_buffer_url = [0; 1024];
-
-    let mut server = Server::new(
-        &mut global_buffer_request,
-        &mut global_buffer_response,
-        &mut global_buffer_url,
-    );
+    let mut server = Server::new(32 * KB).unwrap();
 
     server.process(&mut stream).respond(|request, response| {
         assert_utf8_eq!(request.method, methods::GET);
