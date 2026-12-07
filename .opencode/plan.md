@@ -134,7 +134,7 @@ Baseline notes (recorded on branch `refactor/http`):
 
 ## Section 1 — `http_alloc`: `Arena::is_empty`
 
-- [ ] Add `pub fn is_empty(&self) -> bool` to `Arena` in `http_alloc/src/arena.rs`:
+- [x] Add `pub fn is_empty(&self) -> bool` to `Arena` in `http_alloc/src/arena.rs`:
       `self.head.get().addr().get() == self.alloc.as_range().start`, with a doc
       comment ("no outstanding allocations remain / head back at its original position").
 - [ ] Unit tests: fresh arena is empty; after `allocate` → not empty; after LIFO

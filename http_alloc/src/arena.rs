@@ -200,6 +200,13 @@ impl Arena {
         self.alloc.len()
     }
 
+    /// Returns `true` if no outstanding allocations remain, i.e. the head has returned to the
+    /// arena's original position.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.head.get().addr().get() == self.alloc.as_range().start
+    }
+
     /// # Panics
     ///
     /// If this method is called while the arena has no outstanding allocation left.
