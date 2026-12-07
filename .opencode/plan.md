@@ -117,9 +117,20 @@ top-to-bottom without additional context. Check items off as they are completed.
 
 ## Section 0 — Baseline
 
-- [ ] Create a working branch off `main` (suggested: `refactor/server-arena-buffers`; rename as preferred).
-- [ ] Record `cargo test`/`cargo clippy` baselines for `http_alloc`, `http_primitives` (both green; note any warnings).
-- [ ] Confirm `cargo check -p http_1` fails ONLY with the `itoa` E0433 (expected broken baseline).
+- [x] Create a working branch off `main` (suggested: `refactor/server-arena-buffers`; rename as preferred).
+- [x] Record `cargo test`/`cargo clippy` baselines for `http_alloc`, `http_primitives` (both green; note any warnings).
+- [x] Confirm `cargo check -p http_1` fails ONLY with the `itoa` E0433 (expected broken baseline).
+
+Baseline notes (recorded on branch `refactor/http`):
+
+- `http_alloc`: tests green (11 unit + 4 doc). Clippy: 4 warnings, all in `src/arena.rs` —
+  `arena.rs:376` missing trailing `;`, plus three `undocumented_unsafe_blocks` warnings in
+  the `validate` test module (lines 787/798/803, the `trust_me!` macro expansion sites).
+  To be fixed at the end of Section 1.
+- `http_primitives`: tests green (20 unit + 9 doc). Clippy: clean.
+- `http_1`: `cargo check` fails ONLY with `error[E0433]: cannot find module or crate itoa`
+  (expected broken baseline; fixed by the lexical-core swap in Section 3).
+- Tooling: `kani` 0.67.0 and `cargo-bolero` 0.13.4 available for end-of-section validation.
 
 ## Section 1 — `http_alloc`: `Arena::is_empty`
 
