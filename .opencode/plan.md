@@ -157,8 +157,14 @@ Section 1 notes:
 
 ## Section 2 — `http_primitives`: Vec-owning growable `Buffer`
 
-- [ ] `Cargo.toml`: add `allocator-api2.workspace = true`; add `[features] nightly = []`; add `http_alloc` as dev-dependency (doctests).
-- [ ] `lib.rs`: `#![cfg_attr(feature = "nightly", feature(allocator_api))]`; cfg-switched imports (`std` vs `allocator_api2`) for `Vec`, `Allocator`, `Global` as needed.
+- [x] `Cargo.toml`: add `allocator-api2.workspace = true`; add `[features] nightly = []`.
+      DEVIATION: no `http_alloc` dev-dependency — features cannot forward to dev-deps, so under
+      `--features nightly` an `Arena` would implement the api2 `Allocator` trait while `Buffer`
+      demands the std one. Doctests use a cfg-switched `Global` instead (keeps primitives
+      allocator-agnostic; `http_1` examples still use `Arena` per the user's instruction).
+- [x] `lib.rs`: `#![cfg_attr(feature = "nightly", feature(allocator_api))]`; cfg-switched imports
+      (`std` vs `allocator_api2`) for `Vec`, `Allocator`, `Global` placed per-module
+      (codebase pattern) rather than in lib.rs.
 - [ ] Rework `Buffer` (mem/buffer/mod.rs):
   - [ ] `pub struct Buffer<A: Allocator, Mode> { backing: Vec<u8, A>, window: Range<usize>, _phantom: PhantomData<Mode> }`; aliases `BufferForReading<A> = Buffer<A, read::ReadIn>`, `BufferForWriting<A> = Buffer<A, write::WriteOut>`.
   - [ ] `new(alloc: A)` — empty Vec, no zero-fill, no non-empty assert.
