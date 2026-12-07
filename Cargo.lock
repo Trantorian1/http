@@ -278,6 +278,7 @@ dependencies = [
 name = "http_primitives"
 version = "0.0.1"
 dependencies = [
+ "allocator-api2",
  "bolero",
  "macro_derive",
  "macro_util",
