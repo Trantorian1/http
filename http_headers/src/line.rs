@@ -32,24 +32,15 @@ use super::sanitize::*;
 /// [RFC9110]: https://www.rfc-editor.org/rfc/rfc9110.html
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Headers<'de, A: Allocator> {
-    ptr: *mut u8,
-    info: Vec<info::LineInfo, A>,
+    info: Vec<info::LineInfo<'de>, A>,
     idx: usize,
-
-    _lifetime: std::marker::PhantomData<&'de ()>,
 }
 
 impl<'de, A: Allocator> Headers<'de, A> {
-    /// Initializes a new parser with the input bytes to be processed.
+    /// Initializes a new parser with the extracted header lines to be processed.
     #[must_use]
-    pub(crate) fn new(input: &'de mut [u8], info: Vec<info::LineInfo, A>) -> Self {
-        Self {
-            ptr: input.as_mut_ptr(),
-            info,
-            idx: 0,
-
-            _lifetime: std::marker::PhantomData,
-        }
+    pub(crate) fn new(info: Vec<info::LineInfo<'de>, A>) -> Self {
+        Self { info, idx: 0 }
     }
 
     pub(crate) fn next_key(&mut self) -> Result<Option<ByteStrMut<'de>>, Error> {
@@ -57,34 +48,18 @@ impl<'de, A: Allocator> Headers<'de, A> {
             return Ok(None);
         }
 
-        let info = &self.info[self.idx];
-
-        // SAFETY: `info` points to a valid subslice in `self.ptr`'s input memory, and info lines in
-        // `self.info` never overlap.
-        let field_name = unsafe {
-            let ptr = self.ptr.add(info.start);
-            let len = info.delim - info.start;
-            std::slice::from_raw_parts_mut(ptr, len)
-        };
-
-        Ok(Some(ByteStrMut(field_name)))
+        // The field name is taken out of the line info, leaving an empty slice behind: every line
+        // is read at most once, as `next_value_seed` always follows a `next_key_seed` call.
+        Ok(Some(std::mem::take(&mut self.info[self.idx].field_name)))
     }
 
     pub(crate) fn next_val(&mut self) -> HeaderList<'de> {
         assert_le!(self.idx, self.info.len());
 
-        let info = &self.info[self.idx];
-
-        // SAFETY: `info` points to a valid subslice in `self.ptr`'s input memory, and info lines in
-        // `self.info` never overlap.
-        let field_value = unsafe {
-            let ptr = self.ptr.add(info.delim);
-            let len = info.stop - info.delim;
-            std::slice::from_raw_parts_mut(ptr, len)
-        };
-
+        let field_value = std::mem::take(&mut self.info[self.idx].field_value);
         self.idx += 1;
-        HeaderList::new(&mut field_value[1..])
+
+        HeaderList::new(field_value.0)
     }
 }
 
@@ -273,6 +248,10 @@ impl<'de, 'a> HeaderParameters<'de, 'a> {
                 return Err(Error::InvalidFieldParameter(c));
             }
 
+            // Parameter names are case-insensitive, so they are lower cased in place as part of
+            // sanitization, mirroring how field names are handled by `info::extract`.
+            key.make_ascii_lowercase();
+
             self.bytes = Some(ByteStrMut(&mut remaining[1..]));
             return Ok(Some(ByteStrMut(key)));
         }
@@ -313,13 +292,13 @@ mod test {
         let mut input = *b"Content-Type: text/plain\r\nContent-Length: 3\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -332,7 +311,7 @@ mod test {
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Length".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-length".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -351,49 +330,49 @@ mod test {
         let mut input = *b"\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(lines.next_key(), Ok(None));
     }
 
     #[test]
     fn header_line_err_missing_crlf_delimiter() {
-        let input = *b"Content-Type: text/plain";
+        let mut input = *b"Content-Type: text/plain";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc);
+        let info = info::extract(&mut input, &alloc);
 
         assert_eq!(info, Err(Error::MissingCRLFDelimiter));
     }
 
     #[test]
     fn header_line_err_missing_field_delimiter() {
-        let input = *b"Content-Type text/plain\r\n\r\n";
+        let mut input = *b"Content-Type text/plain\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc);
+        let info = info::extract(&mut input, &alloc);
 
         assert_eq!(info, Err(Error::MissingFieldDelimiter));
     }
 
     #[test]
     fn header_line_err_missing_field_name() {
-        let input = *b": text/plain\r\n";
+        let mut input = *b": text/plain\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc);
+        let info = info::extract(&mut input, &alloc);
 
         assert_eq!(info, Err(Error::MissingFieldName));
     }
 
     #[test]
     fn header_line_err_invalid_field_name() {
-        let input = *b"Content=Type: text/plain\r\n";
+        let mut input = *b"Content=Type: text/plain\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc);
+        let info = info::extract(&mut input, &alloc);
 
         assert_eq!(info, Err(Error::InvalidFieldName('=')));
     }
@@ -403,13 +382,13 @@ mod test {
         let mut input = *b"Content-Type: text\0plain\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b)))),
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b)))),
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -425,13 +404,13 @@ mod test {
         let mut input = *b"Content-Type: \" text/plain\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b)))),
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b)))),
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -447,13 +426,13 @@ mod test {
         let mut input = *b"Example-Dates: Sat 04 May 1996, Wed 14 Sep 2005\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"example-dates".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -478,13 +457,13 @@ mod test {
         let mut input = *b"Example-List: ,\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Example-List".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"example-list".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -503,13 +482,13 @@ mod test {
         let mut input = *b"Example-List: ,   , \r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Example-List".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"example-list".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -534,13 +513,13 @@ mod test {
         let mut input = *b"Example-List: \"\",  \"\"\t, \"\"   \r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Example-List".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"example-list".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -571,19 +550,55 @@ mod test {
             *b"Content-Type: multipart/form-data; boundary=7MA4YWxk; charset=utf-8\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
             assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
                 assert_eq!(element, b"multipart/form-data");
 
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
+                assert_eq!(parameters.next_val(), Ok(ByteStr(b"7MA4YWxk")));
+
+                assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"charset".map(|b| b)))));
+                assert_eq!(parameters.next_val(), Ok(ByteStr(b"utf-8")));
+
+                assert_eq!(parameters.next_key(), Ok(None));
+            });
+
+            assert_eq!(line.next_val(), Ok(None));
+        });
+
+        assert_eq!(lines.next_key(), Ok(None));
+    }
+
+    #[test]
+    fn header_line_parameters_lower_cased_keys() {
+        let mut input =
+            *b"Content-Type: multipart/form-data; BOUNDARY=7MA4YWxk; Charset=utf-8\r\n\r\n";
+
+        let alloc = Arena::new(ALLOC_SIZE).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
+
+        let mut lines = Headers::new(info);
+
+        assert_eq!(
+            lines.next_key(),
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
+        );
+
+        assert_matches!(lines.next_val(), mut line => {
+            assert_matches!(line.next_val(), Ok(Some((element, mut parameters))) => {
+                assert_eq!(element, b"multipart/form-data");
+
+                // Parameter names are lower cased in place by the parser, values are left
+                // untouched.
                 assert_eq!(parameters.next_key(), Ok(Some(ByteStrMut(&mut b"boundary".map(|b| b)))));
                 assert_eq!(parameters.next_val(), Ok(ByteStr(b"7MA4YWxk")));
 
@@ -610,13 +625,13 @@ mod test {
         ";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Accept".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"accept".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut list => {
@@ -679,13 +694,13 @@ mod test {
         let mut input = *b"Content-Type: ;boundary7MA4YWxk\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -707,13 +722,13 @@ mod test {
         let mut input = *b"Content-Type: ;=7MA4YWxk\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -735,13 +750,13 @@ mod test {
         let mut input = *b"Content-Type: ;boundary=\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -765,13 +780,13 @@ mod test {
         let mut input = *b"Content-Type: ;bo\0undary=7ma4ywxk\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -793,13 +808,13 @@ mod test {
         let mut input = *b"Content-Type: ;boundary=7ma\04ywxk\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -823,13 +838,13 @@ mod test {
         let mut input = *b"Example-Dates: \"Sat, 04 May 1996\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"example-dates".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -848,13 +863,13 @@ mod test {
         let mut input = *b"Example-Dates: \"\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"example-dates".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -873,13 +888,13 @@ mod test {
         let mut input = *b"Example-Dates: \"Sat, 04 May 1996\", \"Wed, 14 Sep 2005\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"example-dates".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -904,13 +919,13 @@ mod test {
         let mut input = *b"Example-Dates: \"Sat, 04 May 1996\", \"\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Example-Dates".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"example-dates".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -935,13 +950,13 @@ mod test {
         let mut input = *b"Content-Type: multipart/form-data; boundary=\"7MA4YWxk\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -965,13 +980,13 @@ mod test {
         let mut input = *b"Content-Type: \"\\\"text/plain\\\"\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -990,13 +1005,13 @@ mod test {
         let mut input = *b"Content-Type: ; boundary=\"\\\"\\7MA4Y\\Wx\\kTrZu0gW\\\"\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -1020,13 +1035,13 @@ mod test {
         let mut input = *b"Content-Type: \"multipart/form-data\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -1042,13 +1057,13 @@ mod test {
         let mut input = *b"Content-Type: multipart/form-data; boundary=\"7MA4YWxk\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -1072,13 +1087,13 @@ mod test {
         let mut input = *b"Content-Type: \"multipart\"/form-data\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -1094,13 +1109,13 @@ mod test {
         let mut input = *b"Content-Type: multipart/form-data; boundary=\"7MA4YWxkTr\"Zu0gW\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -1124,13 +1139,13 @@ mod test {
         let mut input = *b"Content-Type: multipart/form-data; boundary=\"\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -1154,13 +1169,13 @@ mod test {
         let mut input = *b"Content-Type: \"text\\\0/plain\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
@@ -1176,13 +1191,13 @@ mod test {
         let mut input = *b"Content-Type: ; boundary=\"7MA4Y\\\0WxkTrZu0gW\"\r\n\r\n";
 
         let alloc = Arena::new(ALLOC_SIZE).unwrap();
-        let info = info::extract(&input, &alloc).unwrap();
+        let info = info::extract(&mut input, &alloc).unwrap();
 
-        let mut lines = Headers::new(&mut input, info);
+        let mut lines = Headers::new(info);
 
         assert_eq!(
             lines.next_key(),
-            Ok(Some(ByteStrMut(&mut b"Content-Type".map(|b| b))))
+            Ok(Some(ByteStrMut(&mut b"content-type".map(|b| b))))
         );
 
         assert_matches!(lines.next_val(), mut line => {
