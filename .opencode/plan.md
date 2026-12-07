@@ -256,13 +256,21 @@ Sections 3+4 notes:
 - The server example update was pulled forward into this migration (Section 2 note): `cargo test`
   builds examples, so a stale example signature would keep the crate red.
 
-## Section 5 — Examples, docs, regression tests
+## Section 5 — Examples, docs, regression tests ✅ DONE
 
-- [ ] `examples/server.rs`: replace the three `vec![0; …]` buffers with `Server::new(96 * KB).unwrap()`; remove now-unused imports; rest of the example unchanged.
-- [ ] `examples/client.rs`: `Client::new(96 * KB).unwrap()`.
-- [ ] Doc sweep: every buffer-related doc example uses `Arena`; remove "stack-allocated"/"stack-based" phrasing; document the per-request lifecycle, the reverse-drop-order requirement, and the `is_empty` assertion; reword the "spawn across threads" note (each thread owns its own `Server`/arena — the arena is single-threaded).
-- [ ] Regression test in `http_1`: drive ~100 request cycles through `Server::process(...).respond(...)` with `ByteStream` input against a SMALL arena (e.g. 32 KB — exhausts quickly if anything leaks); each cycle must succeed and the in-`respond` assertion catches any drop-order regression on cycle 1.
-- [ ] Gate: `cargo build --examples -p http_1` and `cargo test -p http_1` (+ nightly) pass.
+- [x] `examples/server.rs`: replace the three `vec![0; …]` buffers with `Server::new(96 * KB).unwrap()`; remove now-unused imports; rest of the example unchanged. (Done in the Sections 3+4 migration — pull-forward.)
+- [x] `examples/client.rs`: `Client::new(96 * KB).unwrap()`. (Same pull-forward.)
+- [x] Doc sweep: crate/module docs rewritten during the migration (per-request lifecycle,
+      reverse-drop-order requirement, and the `is_empty` assertion documented; "spawn across
+      threads" note reworded to per-thread `Server` ownership); grep-verified no stale
+      "stack-based"/"stack-allocated" phrasing or old buffer names remain anywhere in `http_1`.
+      (`Arena` is created internally by `Server::new`/`Client::new`, so examples/docs show the
+      `size` knob rather than an explicit `Arena`.)
+- [x] Regression test in `http_1`: `server_reclaims_arena_across_requests` in `tests/server.rs`
+      — 100 client-driven request cycles against a 32 KB server arena; the in-`respond`
+      `is_empty` assertion catches any drop-order regression on the first offending cycle.
+- [x] Gate: `cargo build --examples -p http_1` and `cargo test -p http_1` (+ nightly) pass;
+      clippy/doc/fmt clean for `http_1` in both modes.
 
 ## Section 6 — Full verification & wrap-up
 
