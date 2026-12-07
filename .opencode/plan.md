@@ -132,14 +132,28 @@ Baseline notes (recorded on branch `refactor/http`):
   (expected broken baseline; fixed by the lexical-core swap in Section 3).
 - Tooling: `kani` 0.67.0 and `cargo-bolero` 0.13.4 available for end-of-section validation.
 
-## Section 1 — `http_alloc`: `Arena::is_empty`
+## Section 1 — `http_alloc`: `Arena::is_empty` ✅ DONE
 
 - [x] Add `pub fn is_empty(&self) -> bool` to `Arena` in `http_alloc/src/arena.rs`:
       `self.head.get().addr().get() == self.alloc.as_range().start`, with a doc
       comment ("no outstanding allocations remain / head back at its original position").
 - [x] Unit tests: fresh arena is empty; after `allocate` → not empty; after LIFO
       `deallocate` → empty again; non-LIFO free → still not empty.
-- [ ] Gate: `cargo test -p http_alloc` and `--features nightly` pass; `cargo clippy -p http_alloc` clean vs baseline.
+- [x] Gate: `cargo test -p http_alloc` and `--features nightly` pass; `cargo clippy -p http_alloc` clean vs baseline.
+
+Section 1 notes:
+
+- Beyond the planned bullets, fixed all four pre-existing `arena.rs` clippy warnings
+  (missing `;` in `grow_zeroed`; three missing `// SAFETY:` comments in `alloc_grow_zeroed`).
+- Fixed a PRE-EXISTING nightly doctest failure: the three `Arena` doc examples use
+  `std::vec::Vec` with a custom allocator under `--features nightly`, which needs
+  `#![feature(allocator_api)]` — absent in the doctest crate (`E0658`). Fix: hidden first line
+  `# #![cfg_attr(feature = "nightly", feature(allocator_api))]` in each doctest — rustdoc hoists
+  it, `cfg_attr` keeps it off the stable path (no `E0554` on stable rustc).
+- `cargo bolero` CLI (workspace-wide build) is blocked by the pre-existing broken `http_1`
+  baseline; the relevant bolero target `arena::validate::model` passes under `cargo test`
+  (default + nightly). Re-run the CLI at the end of Section 3 once the workspace compiles.
+- `http_alloc` has no kani harnesses.
 
 ## Section 2 — `http_primitives`: Vec-owning growable `Buffer`
 
