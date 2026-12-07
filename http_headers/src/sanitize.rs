@@ -51,9 +51,6 @@ pub(crate) mod info {
         let mut info = Vec::new_in(alloc);
 
         while !bytes.is_empty() && !bytes.starts_with(crate::constants::CRLF) {
-            // Only the positions of the delimiters are needed, and the immutable borrows which
-            // produce them end before any of the mutable splits below, so no iterator ever has to
-            // survive a split of the backing buffer.
             let Some(crlf) = memchr::memmem::find(bytes, crate::constants::CRLF) else {
                 return Err(Error::MissingCRLFDelimiter);
             };
@@ -107,7 +104,7 @@ pub(crate) mod info {
 
         // Keeps control of allocation by handling a custom scratch buffer to glidesort. This is
         // mostly done to support static allocation via custom memory arenas.
-        let mut scratch = Vec::<std::mem::MaybeUninit<LineInfo<'de>>, A>::new_in(alloc);
+        let mut scratch = Vec::new_in(alloc);
 
         match scratch.try_reserve_exact(size) {
             Ok(_) => Ok(glidesort::sort_with_buffer(info, &mut scratch)),

@@ -414,8 +414,6 @@ impl<'de, A: Allocator + Copy> serde::de::Deserializer<'de> for DeserializeKey<'
         #[cfg(not(feature = "nightly"))]
         use allocator_api2::vec::Vec;
 
-        // Field names and parameter names both arrive lower cased, as they are sanitized in place
-        // by the parser, so no lower casing is needed here.
         let key = self.key.0;
 
         let mut field_normalized = Vec::new_in(self.alloc);
@@ -778,8 +776,6 @@ impl<'de, 'a, A: Allocator + Copy> serde::de::Deserializer<'de> for DeserializeV
             return visitor.visit_none();
         };
 
-        // Value elements are not lower cased during sanitization, so the name tag is matched
-        // case-insensitively here.
         key.make_ascii_lowercase();
 
         let mut name_normalized = Vec::new_in(self.alloc);
@@ -811,8 +807,6 @@ impl<'de, 'a, A: Allocator + Copy> serde::de::Deserializer<'de> for DeserializeV
             return visitor.visit_none();
         };
 
-        // Value elements are not lower cased during sanitization, so the name tag is matched
-        // case-insensitively here.
         key.make_ascii_lowercase();
 
         let mut name_normalized = Vec::new_in(self.alloc);

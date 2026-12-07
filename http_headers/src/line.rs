@@ -50,13 +50,13 @@ impl<'de, A: Allocator> Headers<'de, A> {
 
         // The field name is taken out of the line info, leaving an empty slice behind: every line
         // is read at most once, as `next_value_seed` always follows a `next_key_seed` call.
-        Ok(Some(std::mem::take(&mut self.info[self.idx].field_name)))
+        Ok(Some(self.info[self.idx].field_name.take()))
     }
 
     pub(crate) fn next_val(&mut self) -> HeaderList<'de> {
         assert_le!(self.idx, self.info.len());
 
-        let field_value = std::mem::take(&mut self.info[self.idx].field_value);
+        let field_value = self.info[self.idx].field_value.take();
         self.idx += 1;
 
         HeaderList::new(field_value.0)
