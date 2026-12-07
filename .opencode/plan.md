@@ -272,13 +272,23 @@ Sections 3+4 notes:
 - [x] Gate: `cargo build --examples -p http_1` and `cargo test -p http_1` (+ nightly) pass;
       clippy/doc/fmt clean for `http_1` in both modes.
 
-## Section 6 — Full verification & wrap-up
+## Section 6 — Full verification & wrap-up ✅ DONE
 
-- [ ] `cargo test` for `http_alloc`, `http_primitives`, `http_1` — each on default AND `nightly` features.
-- [ ] `cargo clippy --all-targets` diff vs Section 0 baselines — zero NEW diagnostics (note: `http_headers`' 19 pre-existing `visitor`-shadow errors are out of scope).
-- [ ] `cargo fmt --all -- --check` clean.
-- [ ] Optionally smoke-run `examples/server.rs` against `curl` (GET /, /echo/…, 404 path) for behavioral confirmation.
-- [ ] Commit (Conventional Commits, `refactor(...)`/`feat(...)` scope per change set as agreed with the user) and push when directed.
+- [x] `cargo test` for `http_alloc`, `http_primitives`, `http_1` — each on default AND `nightly` features. Also a full `cargo test --workspace` sweep: all green (http_alloc 13+4, http_primitives 25+9, http_1 2+1, http_headers 69, http_url 109, macro crates).
+- [x] `cargo clippy --all-targets` diff vs Section 0 baselines — zero NEW diagnostics: `http_alloc`, `http_primitives`, `http_1` are completely clean in both modes; only the pre-existing `http_headers` set (19 `visitor`-shadow errors + warnings, out of scope) and the `http_url` `todo` warning remain.
+- [x] `cargo fmt --all -- --check` clean.
+- [x] Smoke-run `examples/server.rs` against `curl`: `GET /` → 200, `GET /echo/hello` → 200 with `Content-Length: 5` and body `hello` (lexical-core formatting confirmed), `GET /nope` → 404; server logs show all three served with no `is_empty` assertion panic.
+- [x] Committed (Conventional Commits) and pushed per section.
+
+Section 6 notes:
+
+- `cargo bolero test mem::buffer::read::validate::buf_read_harness` exceeded the 5-minute
+  limit with no output (same failure mode as kani); SKIPPED per the time-limit rule. The bounded
+  `bolero::check!` harnesses pass under `cargo test` in every section. kani proofs and extended
+  bolero fuzzing are run by the user on their own device.
+- Observation (pre-existing, not touched): the echo response renders `Content-Type:  text/plain`
+  with a double space — `headers::CONTENT_TYPE` (`"Content-Type: "`) plus `content::TEXT_PLAIN`
+  (`" text/plain"`, leading space). Cosmetic; left as-is.
 
 ---
 
