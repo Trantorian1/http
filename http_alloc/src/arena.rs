@@ -840,6 +840,38 @@ mod test {
 
         assert_matches!(vec.try_reserve(arena.capacity() + 1), Err(_));
     }
+
+    #[test]
+    fn alloc_is_empty_lifecycle() {
+        let arena = Arena::new(64).unwrap();
+
+        assert!(arena.is_empty());
+
+        let layout = std::alloc::Layout::new::<u8>();
+        let ptr = unsafe { arena.allocate(layout).unwrap().cast::<u8>() };
+
+        assert!(!arena.is_empty());
+
+        unsafe { arena.deallocate(ptr, layout) };
+
+        assert!(arena.is_empty());
+    }
+
+    #[test]
+    fn alloc_is_empty_non_lifo_free() {
+        let arena = Arena::new(64).unwrap();
+
+        let layout = std::alloc::Layout::new::<u8>();
+        let first = unsafe { arena.allocate(layout).unwrap().cast::<u8>() };
+        let second = unsafe { arena.allocate(layout).unwrap().cast::<u8>() };
+
+        // freeing `first` non-LIFO leaves it outstanding, so the arena never empties
+        unsafe { arena.deallocate(first, layout) };
+        assert!(!arena.is_empty());
+
+        unsafe { arena.deallocate(second, layout) };
+        assert!(!arena.is_empty());
+    }
 }
 
 #[cfg(test)]

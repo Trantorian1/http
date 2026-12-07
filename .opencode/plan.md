@@ -137,7 +137,7 @@ Baseline notes (recorded on branch `refactor/http`):
 - [x] Add `pub fn is_empty(&self) -> bool` to `Arena` in `http_alloc/src/arena.rs`:
       `self.head.get().addr().get() == self.alloc.as_range().start`, with a doc
       comment ("no outstanding allocations remain / head back at its original position").
-- [ ] Unit tests: fresh arena is empty; after `allocate` → not empty; after LIFO
+- [x] Unit tests: fresh arena is empty; after `allocate` → not empty; after LIFO
       `deallocate` → empty again; non-LIFO free → still not empty.
 - [ ] Gate: `cargo test -p http_alloc` and `--features nightly` pass; `cargo clippy -p http_alloc` clean vs baseline.
 
