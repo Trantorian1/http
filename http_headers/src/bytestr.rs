@@ -2,6 +2,13 @@
 #[repr(transparent)]
 pub(crate) struct ByteStrMut<'a>(pub &'a mut [u8]);
 
+impl ByteStrMut<'_> {
+    /// Takes the underlying slice, leaving an empty one behind, similar to [`Option::take`].
+    pub(crate) fn take(&mut self) -> Self {
+        Self(std::mem::take(&mut self.0))
+    }
+}
+
 impl AsRef<[u8]> for ByteStrMut<'_> {
     fn as_ref(&self) -> &[u8] {
         self.0
@@ -123,6 +130,13 @@ impl std::fmt::Display for ByteStrMut<'_> {
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
 pub(crate) struct ByteStr<'a>(pub &'a [u8]);
+
+impl ByteStr<'_> {
+    /// Takes the underlying slice, leaving an empty one behind, similar to [`Option::take`].
+    pub(crate) fn take(&mut self) -> Self {
+        Self(std::mem::take(&mut self.0))
+    }
+}
 
 impl AsRef<[u8]> for ByteStr<'_> {
     fn as_ref(&self) -> &[u8] {

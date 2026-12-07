@@ -8,75 +8,95 @@ use allocator_api2::alloc::Allocator;
 #[cfg(not(feature = "nightly"))]
 use allocator_api2::vec::Vec;
 
+use super::bytestr::*;
 use super::error::*;
 
 pub(crate) mod info {
     use super::*;
 
-    #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-    pub(crate) struct LineInfo {
-        pub start: usize,
-        pub stop: usize,
-        pub delim: usize,
+    /// A single header field line, holding mutable slices directly into the backing buffer.
+    ///
+    /// Comparison and ordering only consider the field name. [`extract`] lower cases names in
+    /// place, so ordering is case-insensitive as required by the specs.
+    #[derive(Debug)]
+    pub(crate) struct LineInfo<'de> {
+        pub field_name: ByteStrMut<'de>,
+        pub field_value: ByteStrMut<'de>,
     }
 
-    impl std::ops::Index<LineInfo> for [u8] {
-        type Output = [u8];
-
-        fn index(&self, index: LineInfo) -> &Self::Output {
-            &self[index.start..index.stop]
+    impl PartialEq for LineInfo<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.field_name == other.field_name
         }
     }
 
-    impl std::ops::Index<&LineInfo> for [u8] {
-        type Output = [u8];
+    impl Eq for LineInfo<'_> {}
 
-        fn index(&self, index: &LineInfo) -> &Self::Output {
-            &self[index.start..index.stop]
+    impl PartialOrd for LineInfo<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl Ord for LineInfo<'_> {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.field_name.cmp(&other.field_name)
         }
     }
 
     pub(crate) fn extract<A: Allocator>(
-        mut bytes: &[u8],
+        mut bytes: &mut [u8],
         alloc: A,
-    ) -> Result<Vec<LineInfo, A>, Error> {
+    ) -> Result<Vec<LineInfo<'_>, A>, Error> {
         let mut info = Vec::new_in(alloc);
-        let mut offset = 0;
 
         while !bytes.is_empty() && !bytes.starts_with(crate::constants::CRLF) {
-            match memchr::memmem::find(bytes, crate::constants::CRLF) {
-                None => return Err(Error::MissingCRLFDelimiter),
+            let Some(crlf) = memchr::memmem::find(bytes, crate::constants::CRLF) else {
+                return Err(Error::MissingCRLFDelimiter);
+            };
 
-                Some(crlf) => match memchr::memchr(b':', &bytes[..crlf]) {
-                    None => return Err(Error::MissingFieldDelimiter),
-                    Some(0) => return Err(Error::MissingFieldName),
+            // Split off the current line (without its CRLF) and whatever remains after it.
+            let (line_and_crlf, rest) = bytes.split_at_mut(crlf + crate::constants::CRLF.len());
+            let (line, _) = line_and_crlf.split_at_mut(crlf);
 
-                    Some(field_delimiter) => {
-                        if let Some(c) = validate::is_legal_header_name(&bytes[..field_delimiter]) {
-                            return Err(Error::InvalidFieldName(c));
-                        }
+            let Some(delim) = memchr::memchr(b':', line) else {
+                return Err(Error::MissingFieldDelimiter);
+            };
 
-                        info.push(LineInfo {
-                            start: offset,
-                            stop: crlf + offset,
-                            delim: field_delimiter + offset,
-                        });
-
-                        offset += crlf + crate::constants::CRLF.len();
-                        bytes = &bytes[crlf + crate::constants::CRLF.len()..];
-                    },
-                },
+            if delim == 0 {
+                return Err(Error::MissingFieldName);
             }
+
+            if let Some(c) = validate::is_legal_header_name(&line[..delim]) {
+                return Err(Error::InvalidFieldName(c));
+            }
+
+            let (name, value_and_colon) = line.split_at_mut(delim);
+            let (_, value) = value_and_colon.split_at_mut(1);
+
+            // Field names are case-insensitive, so they are lower cased in place as part of
+            // sanitization. This also makes the ordering imposed by `Ord` case-insensitive.
+            name.make_ascii_lowercase();
+
+            info.push(LineInfo {
+                field_name: name.into(),
+                field_value: value.into(),
+            });
+
+            bytes = rest;
         }
 
         Ok(info)
     }
 
-    pub(crate) fn sort<A: Allocator>(info: &mut [LineInfo], alloc: A) -> Result<(), Error> {
+    pub(crate) fn sort<'de, A: Allocator>(
+        info: &mut [LineInfo<'de>],
+        alloc: A,
+    ) -> Result<(), Error> {
         // Copied from glidesort's `glidesort_alloc_size`. We use 0 instead of SMALL_SORT (48) as
         // glidesort does not allocate for small array sizes.
         let n = info.len();
-        let tlen = core::mem::size_of::<std::mem::MaybeUninit<LineInfo>>();
+        let tlen = core::mem::size_of::<std::mem::MaybeUninit<LineInfo<'de>>>();
         let full_allowed = n.min(1024 * 1024 / tlen);
         let half_allowed = (n / 2).min(1024 * 1024 * 1024 / tlen);
         let eighth_allowed = n / 8;
@@ -426,7 +446,7 @@ mod test {
 
     #[test]
     fn info() {
-        const LINES: &[u8] = b"\
+        let mut lines = *b"\
             Content-Type: text/plain\r\n\
             Example-Dates: \"Sat, 04 May 1996\"\r\n\
             Example-List: 1, 2, 3\r\n\
@@ -437,32 +457,38 @@ mod test {
         ";
 
         let alloc = Arena::new(4096).unwrap();
-        let mut info = info::extract(LINES, &alloc).unwrap();
+        let mut info = info::extract(&mut lines, &alloc).unwrap();
 
-        assert_utf8_eq!(&LINES[&info[0]], b"Content-Type: text/plain");
-        assert_utf8_eq!(&LINES[&info[1]], b"Example-Dates: \"Sat, 04 May 1996\"");
-        assert_utf8_eq!(&LINES[&info[2]], b"Example-List: 1, 2, 3");
-        assert_utf8_eq!(&LINES[&info[3]], b"Content-Length: 3");
-        assert_utf8_eq!(&LINES[&info[4]], b"Example-List: 4, 5, 6");
-        assert_utf8_eq!(&LINES[&info[5]], b"Example-Dates: \"Wed, 14 Sep 2005\"");
-
-        for info::LineInfo {
-            delim: field_delimiter,
-            ..
-        } in &info
-        {
-            let c = char::from(LINES[*field_delimiter]);
-            assert_eq!(c, ':');
-        }
+        // Field names are lower cased in place, values are left untouched.
+        assert_utf8_eq!(info[0].field_name.as_ref(), b"content-type");
+        assert_utf8_eq!(info[0].field_value.as_ref(), b" text/plain");
+        assert_utf8_eq!(info[1].field_name.as_ref(), b"example-dates");
+        assert_utf8_eq!(info[1].field_value.as_ref(), b" \"Sat, 04 May 1996\"");
+        assert_utf8_eq!(info[2].field_name.as_ref(), b"example-list");
+        assert_utf8_eq!(info[2].field_value.as_ref(), b" 1, 2, 3");
+        assert_utf8_eq!(info[3].field_name.as_ref(), b"content-length");
+        assert_utf8_eq!(info[3].field_value.as_ref(), b" 3");
+        assert_utf8_eq!(info[4].field_name.as_ref(), b"example-list");
+        assert_utf8_eq!(info[4].field_value.as_ref(), b" 4, 5, 6");
+        assert_utf8_eq!(info[5].field_name.as_ref(), b"example-dates");
+        assert_utf8_eq!(info[5].field_value.as_ref(), b" \"Wed, 14 Sep 2005\"");
 
         info::sort(&mut info, &alloc).unwrap();
 
-        assert_utf8_eq!(&LINES[&info[0]], b"Content-Type: text/plain");
-        assert_utf8_eq!(&LINES[&info[1]], b"Example-Dates: \"Sat, 04 May 1996\"");
-        assert_utf8_eq!(&LINES[&info[5]], b"Example-Dates: \"Wed, 14 Sep 2005\"");
-        assert_utf8_eq!(&LINES[&info[2]], b"Example-List: 1, 2, 3");
-        assert_utf8_eq!(&LINES[&info[4]], b"Example-List: 4, 5, 6");
-        assert_utf8_eq!(&LINES[&info[3]], b"Content-Length: 3");
+        // Sorted by lower cased field name; glidesort is stable, so lines with equal names keep
+        // their original relative order.
+        assert_utf8_eq!(info[0].field_name.as_ref(), b"content-length");
+        assert_utf8_eq!(info[0].field_value.as_ref(), b" 3");
+        assert_utf8_eq!(info[1].field_name.as_ref(), b"content-type");
+        assert_utf8_eq!(info[1].field_value.as_ref(), b" text/plain");
+        assert_utf8_eq!(info[2].field_name.as_ref(), b"example-dates");
+        assert_utf8_eq!(info[2].field_value.as_ref(), b" \"Sat, 04 May 1996\"");
+        assert_utf8_eq!(info[3].field_name.as_ref(), b"example-dates");
+        assert_utf8_eq!(info[3].field_value.as_ref(), b" \"Wed, 14 Sep 2005\"");
+        assert_utf8_eq!(info[4].field_name.as_ref(), b"example-list");
+        assert_utf8_eq!(info[4].field_value.as_ref(), b" 1, 2, 3");
+        assert_utf8_eq!(info[5].field_name.as_ref(), b"example-list");
+        assert_utf8_eq!(info[5].field_value.as_ref(), b" 4, 5, 6");
     }
 
     #[test]

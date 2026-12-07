@@ -45,7 +45,7 @@ impl<'de, A: Allocator + Copy> Deserializer<'de, A> {
         info::sort(&mut info, alloc)?;
 
         Ok(Self {
-            headers: Headers::new(bytes, info),
+            headers: Headers::new(info),
             alloc,
         })
     }
@@ -415,7 +415,6 @@ impl<'de, A: Allocator + Copy> serde::de::Deserializer<'de> for DeserializeKey<'
         use allocator_api2::vec::Vec;
 
         let key = self.key.0;
-        key.make_ascii_lowercase();
 
         let mut field_normalized = Vec::new_in(self.alloc);
 
@@ -1844,5 +1843,86 @@ mod test {
                 field_value: Tuple(1, 2, 3)
             })
         )
+    }
+
+    #[test]
+    fn deserialize_headers_param_key_case_insensitive() {
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        struct Data {
+            a: usize,
+            b: usize,
+            c: usize,
+        }
+
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        struct Headers {
+            field_value: Data,
+        }
+
+        // Parameter names are lower cased in place by the parser, so mixed-case keys still match
+        // their corresponding fields.
+        let mut lines = *b"Field-Value: data; A=1; B=2; C=3\r\n\r\n";
+
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
+
+        assert_eq!(
+            headers,
+            Ok(Headers {
+                field_value: Data { a: 1, b: 2, c: 3 }
+            })
+        );
+    }
+
+    #[test]
+    fn deserialize_headers_tag_case_insensitive() {
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        struct Data {
+            a: usize,
+        }
+
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        struct Headers {
+            field_value: Data,
+        }
+
+        // Value elements are not lower cased during sanitization, so the name tag is matched
+        // case-insensitively by the deserializer itself.
+        let mut lines = *b"Field-Value: DATA; a=1\r\n\r\n";
+
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
+
+        assert_eq!(
+            headers,
+            Ok(Headers {
+                field_value: Data { a: 1 }
+            })
+        );
+    }
+
+    #[test]
+    fn deserialize_headers_enum_tag_case_insensitive() {
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        enum Data {
+            A(usize),
+        }
+
+        #[derive(Debug, PartialEq, Eq, serde::Deserialize)]
+        struct Headers {
+            field_value: Data,
+        }
+
+        let mut lines = *b"Field-Value: DATA; a=1\r\n\r\n";
+
+        let arena = Arena::new(ALLOC_SIZE).unwrap();
+        let headers = from_mut_bytes_in(&mut lines, &arena);
+
+        assert_eq!(
+            headers,
+            Ok(Headers {
+                field_value: Data::A(1)
+            })
+        );
     }
 }
