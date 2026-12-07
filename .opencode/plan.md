@@ -165,26 +165,32 @@ Section 1 notes:
 - [x] `lib.rs`: `#![cfg_attr(feature = "nightly", feature(allocator_api))]`; cfg-switched imports
       (`std` vs `allocator_api2`) for `Vec`, `Allocator`, `Global` placed per-module
       (codebase pattern) rather than in lib.rs.
-- [ ] Rework `Buffer` (mem/buffer/mod.rs):
-  - [ ] `pub struct Buffer<A: Allocator, Mode> { backing: Vec<u8, A>, window: Range<usize>, _phantom: PhantomData<Mode> }`; aliases `BufferForReading<A> = Buffer<A, read::ReadIn>`, `BufferForWriting<A> = Buffer<A, write::WriteOut>`.
-  - [ ] `new(alloc: A)` — empty Vec, no zero-fill, no non-empty assert.
-  - [ ] `pre_populate(backing: Vec<u8, A>)` — window `0..len` (test helper).
-  - [ ] `capacity()`/`len()`/`is_empty()` adapted to the Vec (usable range = `backing.len()`); remove/repurpose `is_full` as growth replaces it.
-  - [ ] `clear()` — truncate (`backing.clear()`) + window reset; post-state asserted.
-  - [ ] Private growth helper: `grow(&mut self, needed: usize) -> Result<(), Status>` implementing the locked policy (floor + doubling, `try_reserve` → `resize`, `map_err(|_| Status::ContentTooLarge)`). Crate-private `GROWTH_FLOOR` const (8 KB).
-  - [ ] Keep `AsRef<[u8]>`, `Index` impls, `Debug` (no `A` bounds needed); satisfy `missing_debug_implementations`.
-- [ ] `BufReader` (mem/buffer/read.rs):
-  - [ ] Drop `'data` from `BufReader`/`read_in` signatures; `A` flows through the `Buffer` type.
-  - [ ] `append_from`: grow-when-full (via helper) instead of relying on fixed capacity; read into the secured span; assert `bytes_read ≤` room.
-  - [ ] `read` loop: growth failure → `ContentTooLarge`; io error → `Status::internal`; 0 bytes → `RequestTimetout` (remove the `is_full` early-return).
-  - [ ] Layer-1 asserts: window bounds after `process`/`append_from`/`clear` (house style `assert_le!`/`assert_leq!`, unconditional).
-- [ ] `BufWriter` (mem/buffer/write.rs):
-  - [ ] `append_to`: grow-to-fit per write (helper); on growth failure fall back to today's partition-flush with existing capacity; capacity-0 + growth failure → `io::Error` (e.g. `io::Error::other`).
-  - [ ] `write`/`write_out`/`flush`: signatures lose `'data`; asserts on window bounds.
-- [ ] Doctests: rewrite all `Buffer`/`read_in`/`write_out` examples for the new API using `Arena` (dev-dependency).
-- [ ] `invariants.rs` (kani/bolero harnesses): rework for the Vec-based buffer — prefer `pre_populate` with a sized Vec (no growth) so proofs stay allocation-free; cover growth paths with regular unit tests instead.
-- [ ] Unit tests: read/write beyond the floor triggers growth and stays correct; `clear` retains capacity; exhaustion of a tiny `Arena` maps to `ContentTooLarge`; window invariants hold.
-- [ ] Gate: `cargo test -p http_primitives` (+ `--features nightly`) pass; clippy/fmt clean vs baseline.
+- [x] Rework `Buffer` (mem/buffer/mod.rs): `Buffer<A: Allocator, Mode>` owning `Vec<u8, A>`;
+      aliases `BufferForReading<A>`/`BufferForWriting<A>`; `new(alloc)` (empty Vec);
+      `pre_populate(contents: &[u8], alloc)` (DEVIATION: slice + allocator instead of a `Vec`
+      — avoids cfg-split `Vec` construction in tests/doctests); `capacity()`/`len()`/`is_empty()`
+      on the Vec; `is_full` removed (growth replaces it); `clear()` truncates + resets the
+      window; private `grow(target_min)` with `GROWTH_FLOOR` (8 KB) + doubling + `try_reserve`
+      → `resize` + `map_err(|_| ContentTooLarge)`; `AsRef`/`Index`/`Debug` kept.
+- [x] `BufReader`: `'data` dropped; `BufReader<'buf, 'reader, R, A>`; `append_from` grows when
+      full and returns `Result<usize, Status>`; `read` loop: growth failure → `ContentTooLarge`,
+      io error → `Status::internal`, 0 bytes → `RequestTimetout`; window-bounds asserts kept.
+- [x] `BufWriter`: `BufWriter<'buf, 'writer, W, A>`; `append_to` grows to fit per write, falling
+      back to today's partition-flush on growth failure; capacity-0 + growth failure →
+      `io::Error::other` (fixes the empty-buffer infinite loop); `flush` returns `io::Result`.
+- [x] Doctests: all six rewritten for the new API with cfg-switched `Global` (see bullet 1
+      deviation) + `#![cfg_attr(feature = "nightly", feature(allocator_api))]` hidden line
+      (rustdoc hoists it; fixes nightly `E0658` the same way Section 1 did for `http_alloc`).
+- [x] `invariants.rs`: harnesses reworked for the Vec-based buffer (`pre_populate` + `Global`);
+      the read harness's `ContentTooLarge` expectation replaced by `RequestTimetout`-only
+      (growth means chunk > initial capacity no longer fails).
+- [x] Unit tests: `growth_beyond_floor_read`/`_write` (10 KB — exercises floor + doubling),
+      `growth_failure_read_maps_content_too_large`/`_write_errors` (a `FailingAlloc` test
+      allocator — DEVIATION from "tiny Arena": dev-dep `http_alloc` is incompatible under
+      `nightly`), `clear_then_reuse`. ("clear retains capacity" is not observable through the
+      public API — `capacity()` is len-based; retention is a Vec implementation detail.)
+- [x] Gate: `cargo test -p http_primitives` (+ `--features nightly`) pass (25 unit + 9 doc each);
+      clippy + `cargo doc` + fmt clean in both modes.
 
 ## Section 3 — `http_1`: Cargo wiring + server
 

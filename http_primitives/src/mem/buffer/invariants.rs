@@ -1,3 +1,9 @@
+#[cfg(feature = "nightly")]
+use std::alloc::Global;
+
+#[cfg(not(feature = "nightly"))]
+use allocator_api2::alloc::Global;
+
 use crate::prelude::*;
 
 pub(crate) const MAX_SIZE: usize = 16;
@@ -9,8 +15,8 @@ pub(crate) fn buffer_write_invariant_problem(n_write: usize, capacity: usize) {
     let mut stream_backing = [0; MAX_SIZE];
     let mut stream = ByteStream::new(&mut stream_backing);
 
-    let mut buffer_backing = [0; MAX_SIZE];
-    let mut buffer = BufferForWriting::new(&mut buffer_backing[..capacity]);
+    let buffer_backing = [0; MAX_SIZE];
+    let mut buffer = BufferForWriting::pre_populate(&buffer_backing[..capacity], Global);
 
     buffer
         .write_out(&mut stream, |writer| writer.write(&bytes[..n_write]))
@@ -43,14 +49,14 @@ pub(crate) fn buffer_read_invariant_problem(
     let mut stream_backing: [u8; MAX_SIZE] = std::array::from_fn(|i| i as u8);
     let mut stream = ByteStream::any(&mut stream_backing, 0, n_read);
 
-    let mut buffer_backing = [0; MAX_SIZE];
-    let mut buffer = BufferForReading::new(&mut buffer_backing[..capacity.get()]);
+    let buffer_backing = [0; MAX_SIZE];
+    let mut buffer = BufferForReading::pre_populate(&buffer_backing[..capacity.get()], Global);
 
     let res = buffer.read_in(&mut stream, |reader| reader.read(parser));
 
-    if chunk > capacity {
-        assert_eq!(res, Err(Status::ContentTooLarge));
-    } else if chunk.get() > n_read {
+    // The buffer grows on demand, so a chunk larger than the initial capacity is still readable;
+    // only a chunk larger than the stream itself can time out.
+    if chunk.get() > n_read {
         assert_eq!(res, Err(Status::RequestTimetout));
     } else {
         assert_eq!(res, Ok(0..chunk.get()));

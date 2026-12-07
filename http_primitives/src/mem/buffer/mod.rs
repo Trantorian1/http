@@ -1,4 +1,4 @@
-//! Stack-based sliding [`Buffer`]s.
+//! Allocator-backed sliding [`Buffer`]s.
 
 mod read;
 mod write;
@@ -6,79 +6,98 @@ mod write;
 #[cfg(test)]
 mod invariants;
 
+#[cfg(feature = "nightly")]
+use std::alloc::Allocator;
+#[cfg(feature = "nightly")]
+use std::vec::Vec;
+
+#[cfg(not(feature = "nightly"))]
+use allocator_api2::alloc::Allocator;
+#[cfg(not(feature = "nightly"))]
+use allocator_api2::vec::Vec;
 pub use read::BufReader;
 pub use write::BufWriter;
+
+use crate::size::KB;
+use crate::status::Status;
 
 /// A buffer which can **ONLY** be used for [reading].
 ///
 /// [reading]: BufReader
-pub type BufferForReading<'data> = Buffer<'data, read::ReadIn>;
+pub type BufferForReading<A> = Buffer<A, read::ReadIn>;
 
 /// A buffer which can **ONLY** be used for [writing].
 ///
 /// [writing]: BufWriter
-pub type BufferForWriting<'data> = Buffer<'data, write::WriteOut>;
+pub type BufferForWriting<A> = Buffer<A, write::WriteOut>;
 
-/// Stack-allocated sliding view buffer which guards against invalid writes and ensures proper flushing.
-pub struct Buffer<'data, Mode> {
-    backing: &'data mut [u8],
+/// Minimum backing size a [`Buffer`] expands to on its first growth.
+const GROWTH_FLOOR: usize = 8 * KB;
+
+/// Growable sliding view buffer which guards against invalid writes and ensures proper flushing.
+///
+/// The backing memory is owned by an [`Allocator`]: a [`Buffer`] starts empty and expands on
+/// demand as data is read into or written to it.
+pub struct Buffer<A: Allocator, Mode> {
+    backing: Vec<u8, A>,
     window: std::ops::Range<usize>,
 
     _phantom: std::marker::PhantomData<Mode>,
 }
 
-impl<'data, Mode> Buffer<'data, Mode> {
-    /// Stack-allocates a new [`Buffer`].
-    ///
-    /// This method should be called from [`BufferForReading`] and [`BufferForWriting`].
-    ///
-    /// [`BufferForReading`] can only be used to read from byte streams, while [`BufferForWriting`]
-    /// can only be used to write back to those streams. This prevents the user from re-using the
-    /// same buffer for reading and writing and potentially jumbling data.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the backing buffer being provided has length 0.
+impl<A: Allocator, Mode> Buffer<A, Mode> {
+    /// Creates a new empty [`Buffer`] backed by `alloc`.
     ///
     /// # Examples
     ///
     /// ```rust
+    /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// let mut read_backing = [0; 8 * KB];
-    /// let read_buffer = BufferForReading::pre_populate(&mut read_backing);
+    /// # #[cfg(feature = "nightly")]
+    /// # use std::alloc::Global;
+    /// # #[cfg(not(feature = "nightly"))]
+    /// # use allocator_api2::alloc::Global;
+    /// #
+    /// let buffer = BufferForReading::new(Global);
     ///
-    /// let mut write_backing = [0; 8 * KB];
-    /// let write_buffer = BufferForWriting::pre_populate(&mut write_backing);
+    /// assert!(buffer.is_empty());
     /// ```
-    pub fn new(backing: &'data mut [u8]) -> Self {
-        assert_ne!(backing, []);
-
-        backing.fill(0);
-
+    pub fn new(alloc: A) -> Self {
         Self {
-            backing,
+            backing: Vec::new_in(alloc),
             window: 0..0,
 
             _phantom: std::marker::PhantomData,
         }
     }
 
-    /// Stack allocates a new [`Buffer`], using `buffer` as initialized memory. This can be useful
-    /// in testing for example.
+    /// Creates a new [`Buffer`] using `contents` as initialized memory, allocated through `alloc`.
+    /// This can be useful for testing, for example.
     ///
     /// # Panics
     ///
-    /// Panics if the backing buffer being provided has length 0.
+    /// Panics if `contents` is empty.
+    ///
+    /// # Examples
     ///
     /// ```rust
+    /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// let mut array: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
-    /// let buffer = BufferForReading::pre_populate(&mut array);
+    /// # #[cfg(feature = "nightly")]
+    /// # use std::alloc::Global;
+    /// # #[cfg(not(feature = "nightly"))]
+    /// # use allocator_api2::alloc::Global;
+    /// #
+    /// let buffer = BufferForReading::pre_populate(&[0, 1, 2, 3, 4, 5, 6, 7], Global);
     ///
     /// assert_eq!(buffer.as_ref(), &[0, 1, 2, 3, 4, 5, 6, 7]);
     /// ```
-    pub fn pre_populate(backing: &'data mut [u8]) -> Self {
-        assert_ne!(backing, []);
+    pub fn pre_populate(contents: &[u8], alloc: A) -> Self {
+        assert_ne!(contents, []);
+
+        let mut backing = Vec::new_in(alloc);
+        backing.resize(contents.len(), 0);
+        backing.copy_from_slice(contents);
 
         Self {
             window: 0..backing.len(),
@@ -107,39 +126,44 @@ impl<'data, Mode> Buffer<'data, Mode> {
         self.window.is_empty()
     }
 
-    /// Returns true if the buffer has reached capacity an can no longer be written to. Calling
-    /// [`clear`] will reset this.
-    ///
-    /// [`clear`]: Self::clear
-    #[must_use]
-    pub fn is_full(&self) -> bool {
-        match self.len().cmp(&self.capacity()) {
-            std::cmp::Ordering::Less => false,
-            std::cmp::Ordering::Equal => true,
-            std::cmp::Ordering::Greater => unreachable!("Invariant violated: invalid length"),
-        }
+    /// Resets the buffer to an empty state, retaining its allocated capacity for future reuse.
+    pub fn clear(&mut self) {
+        self.backing.clear();
+        self.window = 0..0;
     }
 
-    /// Zeros-out the contents of a buffer.
-    pub fn clear(&mut self) {
-        self.backing.fill(0);
-        self.window = 0..0;
+    /// Expands the backing so that it can hold at least `target_min` bytes, doubling the current
+    /// size and never expanding below [`GROWTH_FLOOR`].
+    fn grow(&mut self, target_min: usize) -> Result<(), Status> {
+        let target = target_min
+            .max(self.backing.len().saturating_mul(2))
+            .max(GROWTH_FLOOR);
+
+        self.backing
+            .try_reserve(target - self.backing.len())
+            .map_err(|_| Status::ContentTooLarge)?;
+
+        self.backing.resize(target, 0);
+
+        debug_assert_eq!(self.backing.len(), target);
+
+        Ok(())
     }
 }
 
-impl<Mode> AsRef<[u8]> for Buffer<'_, Mode> {
+impl<A: Allocator, Mode> AsRef<[u8]> for Buffer<A, Mode> {
     fn as_ref(&self) -> &[u8] {
         &self.backing[self.window.clone()]
     }
 }
 
-impl<Mode> std::fmt::Debug for Buffer<'_, Mode> {
+impl<A: Allocator, Mode> std::fmt::Debug for Buffer<A, Mode> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:?}", self.as_ref())
     }
 }
 
-impl<Mode> std::ops::Index<std::ops::Range<usize>> for Buffer<'_, Mode> {
+impl<A: Allocator, Mode> std::ops::Index<std::ops::Range<usize>> for Buffer<A, Mode> {
     type Output = [u8];
 
     fn index(&self, range: std::ops::Range<usize>) -> &Self::Output {
@@ -147,7 +171,7 @@ impl<Mode> std::ops::Index<std::ops::Range<usize>> for Buffer<'_, Mode> {
     }
 }
 
-impl<Mode> std::ops::Index<std::ops::RangeInclusive<usize>> for Buffer<'_, Mode> {
+impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeInclusive<usize>> for Buffer<A, Mode> {
     type Output = [u8];
 
     fn index(&self, range: std::ops::RangeInclusive<usize>) -> &Self::Output {
@@ -155,7 +179,7 @@ impl<Mode> std::ops::Index<std::ops::RangeInclusive<usize>> for Buffer<'_, Mode>
     }
 }
 
-impl<Mode> std::ops::Index<std::ops::RangeFrom<usize>> for Buffer<'_, Mode> {
+impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeFrom<usize>> for Buffer<A, Mode> {
     type Output = [u8];
 
     fn index(&self, range: std::ops::RangeFrom<usize>) -> &Self::Output {
@@ -163,7 +187,7 @@ impl<Mode> std::ops::Index<std::ops::RangeFrom<usize>> for Buffer<'_, Mode> {
     }
 }
 
-impl<Mode> std::ops::Index<std::ops::RangeTo<usize>> for Buffer<'_, Mode> {
+impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeTo<usize>> for Buffer<A, Mode> {
     type Output = [u8];
 
     fn index(&self, range: std::ops::RangeTo<usize>) -> &Self::Output {
@@ -171,7 +195,7 @@ impl<Mode> std::ops::Index<std::ops::RangeTo<usize>> for Buffer<'_, Mode> {
     }
 }
 
-impl<Mode> std::ops::Index<std::ops::RangeFull> for Buffer<'_, Mode> {
+impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeFull> for Buffer<A, Mode> {
     type Output = [u8];
 
     fn index(&self, _range: std::ops::RangeFull) -> &Self::Output {
@@ -181,10 +205,40 @@ impl<Mode> std::ops::Index<std::ops::RangeFull> for Buffer<'_, Mode> {
 
 #[cfg(test)]
 mod test {
+    #[cfg(feature = "nightly")]
+    use std::alloc::AllocError;
+    #[cfg(feature = "nightly")]
+    use std::alloc::Allocator;
+    #[cfg(feature = "nightly")]
+    use std::alloc::Global;
+
+    #[cfg(not(feature = "nightly"))]
+    use allocator_api2::alloc::AllocError;
+    #[cfg(not(feature = "nightly"))]
+    use allocator_api2::alloc::Allocator;
+    #[cfg(not(feature = "nightly"))]
+    use allocator_api2::alloc::Global;
+
     use super::*;
+    use crate::prelude::*;
 
     const SIZE: usize = 64;
     const _: () = assert!(SIZE >= 16);
+
+    /// An allocator which always fails, used to exercise allocation failure paths.
+    struct FailingAlloc;
+
+    // SAFETY: `allocate` never hands out memory, and `deallocate` is never reached.
+    unsafe impl Allocator for FailingAlloc {
+        fn allocate(
+            &self,
+            _layout: std::alloc::Layout,
+        ) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
+            Err(AllocError)
+        }
+
+        unsafe fn deallocate(&self, _ptr: std::ptr::NonNull<u8>, _layout: std::alloc::Layout) {}
+    }
 
     #[rstest::fixture]
     fn array() -> [u8; SIZE] {
@@ -192,37 +246,129 @@ mod test {
     }
 
     #[rstest::rstest]
-    fn index_range_base(mut array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&mut array);
+    fn index_range_base(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
+        let buffer = BufferForReading::pre_populate(&array, Global);
 
         pretty_assertions::assert_eq!(buffer[1..10], oracle[1..10]);
     }
 
     #[rstest::rstest]
-    fn index_range_inclusive(mut array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&mut array);
+    fn index_range_inclusive(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
+        let buffer = BufferForReading::pre_populate(&array, Global);
 
         pretty_assertions::assert_eq!(buffer[1..=10], oracle[1..=10]);
     }
 
     #[rstest::rstest]
-    fn index_range_from(mut array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&mut array);
+    fn index_range_from(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
+        let buffer = BufferForReading::pre_populate(&array, Global);
 
         pretty_assertions::assert_eq!(buffer[1..], oracle[1..]);
     }
 
     #[rstest::rstest]
-    fn index_range_to(mut array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&mut array);
+    fn index_range_to(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
+        let buffer = BufferForReading::pre_populate(&array, Global);
 
         pretty_assertions::assert_eq!(buffer[..SIZE], oracle[..SIZE]);
     }
 
     #[rstest::rstest]
-    fn index_range_full(mut array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&mut array);
+    fn index_range_full(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
+        let buffer = BufferForReading::pre_populate(&array, Global);
 
         pretty_assertions::assert_eq!(buffer[..], oracle[..]);
+    }
+
+    #[test]
+    fn growth_beyond_floor_read() {
+        const TEN_KB: usize = 10 * KB;
+
+        let mut stream_backing = [0u8; TEN_KB];
+        let mut stream = ByteStream::any(&mut stream_backing, 0, TEN_KB);
+
+        let mut buffer = BufferForReading::new(Global);
+
+        let parser = |data: &[u8]| {
+            if data.len() >= TEN_KB {
+                Ok(std::num::NonZeroUsize::new(TEN_KB))
+            } else {
+                Ok(None)
+            }
+        };
+
+        let res = buffer.read_in(&mut stream, |reader| reader.read(parser));
+
+        assert_eq!(res, Ok(0..TEN_KB));
+    }
+
+    #[test]
+    fn growth_beyond_floor_write() {
+        const TEN_KB: usize = 10 * KB;
+
+        let mut stream_backing = [0u8; TEN_KB];
+        let mut stream = ByteStream::new(&mut stream_backing);
+
+        let mut buffer = BufferForWriting::new(Global);
+
+        let data = [7u8; TEN_KB];
+
+        buffer
+            .write_out(&mut stream, |writer| writer.write(&data))
+            .unwrap();
+
+        assert_eq!(stream.len(), TEN_KB);
+    }
+
+    #[test]
+    fn growth_failure_read_maps_content_too_large() {
+        let mut buffer = BufferForReading::new(FailingAlloc);
+
+        let mut stream_backing = *b"data";
+        let mut stream = ByteStream::pre_populate(&mut stream_backing);
+
+        let res = buffer.read_in(&mut stream, |reader| reader.read(|_| Ok(None)));
+
+        assert_eq!(res, Err(Status::ContentTooLarge));
+    }
+
+    #[test]
+    fn growth_failure_write_errors() {
+        let mut buffer = BufferForWriting::new(FailingAlloc);
+
+        let mut stream_backing = [0u8; 8];
+        let mut stream = ByteStream::new(&mut stream_backing);
+
+        let res = buffer.write_out(&mut stream, |writer| writer.write(b"data"));
+
+        assert!(res.is_err());
+    }
+
+    #[test]
+    fn clear_then_reuse() {
+        let mut buffer = BufferForReading::pre_populate(b"abcd", Global);
+
+        assert_eq!(buffer.len(), 4);
+
+        buffer.clear();
+
+        assert!(buffer.is_empty());
+        assert_eq!(buffer.len(), 0);
+
+        let mut stream_backing = *b"ef";
+        let mut stream = ByteStream::pre_populate(&mut stream_backing);
+
+        let res = buffer.read_in(&mut stream, |reader| {
+            reader.read(|data| {
+                if data.len() >= 2 {
+                    Ok(std::num::NonZeroUsize::new(2))
+                } else {
+                    Ok(None)
+                }
+            })
+        });
+
+        assert_eq!(res, Ok(0..2));
+        assert_eq!(buffer.as_ref(), b"ef");
     }
 }

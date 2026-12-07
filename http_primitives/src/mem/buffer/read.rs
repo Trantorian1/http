@@ -1,3 +1,8 @@
+#[cfg(feature = "nightly")]
+use std::alloc::Allocator;
+
+#[cfg(not(feature = "nightly"))]
+use allocator_api2::alloc::Allocator;
 use macro_util::prelude::*;
 
 use crate::prelude::*;
@@ -6,21 +11,20 @@ use crate::prelude::*;
 pub struct ReadIn;
 
 /// Misuse-resistant byte stream parser, allowing for zero-copy parsing of incoming data streams.
-/// Because of how memory is statically allocated, byte streams are limited in size to the capacity
-/// of the [`Buffer`] used to parse them. Trying to parse a stream when the underlying buffer is too
-/// small will result in a [`ContentTooLarge`] error.
+/// Because the backing memory is allocator managed, byte streams are limited in size to the
+/// amount of memory the [`Buffer`]'s allocator can hand out. Parsing a stream which cannot be
+/// expanded any further will result in a [`ContentTooLarge`] error.
 ///
 /// [`ContentTooLarge`]: Status::ContentTooLarge
-pub struct BufReader<'buf, 'data, 'reader, R>
+pub struct BufReader<'buf, 'reader, R, A: Allocator>
 where
-    'data: 'buf,
     R: std::io::Read,
 {
-    buffer: &'buf mut BufferForReading<'data>,
+    buffer: &'buf mut BufferForReading<A>,
     reader: &'reader mut R,
 }
 
-impl<'data> Buffer<'data, ReadIn> {
+impl<A: Allocator> Buffer<A, ReadIn> {
     /// Parse in a byte stream. See [`BufReader`] for a list of available methods.
     ///
     /// # Errors
@@ -33,10 +37,14 @@ impl<'data> Buffer<'data, ReadIn> {
     /// # Examples
     ///
     /// ```rust
+    /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
+    /// # #[cfg(feature = "nightly")]
+    /// # use std::alloc::Global;
+    /// # #[cfg(not(feature = "nightly"))]
+    /// # use allocator_api2::alloc::Global;
     /// #
-    /// # let mut backing_buffer = [0; 8 * KB];
-    /// # let mut buffer = BufferForReading::new(&mut backing_buffer);
+    /// # let mut buffer = BufferForReading::new(Global);
     /// #
     /// # let mut backing_stream = *b"GET / HTTP/1.1\r\n\r\n";
     /// # let mut stream = ByteStream::pre_populate(&mut backing_stream);
@@ -61,13 +69,13 @@ impl<'data> Buffer<'data, ReadIn> {
     /// ```
     ///
     /// [`read`]: BufReader::read
-    pub fn read_in<'buf, 'reader, R: std::io::Read, T>(
+    pub fn read_in<'buf, 'reader, R, T>(
         &'buf mut self,
         reader: &'reader mut R,
-        apply_reads: impl FnOnce(&mut BufReader<'buf, 'data, 'reader, R>) -> Result<T, Status>,
+        apply_reads: impl FnOnce(&mut BufReader<'buf, 'reader, R, A>) -> Result<T, Status>,
     ) -> Result<T, Status>
     where
-        'data: 'buf,
+        R: std::io::Read,
     {
         // Make sure we are not re-using data from previous requests/responses.
         self.clear();
@@ -90,20 +98,37 @@ impl<'data> Buffer<'data, ReadIn> {
         start..stop
     }
 
-    /// Read in a byte stream and updates the viewing window accordingly.
+    /// Read in a byte stream and updates the viewing window accordingly, expanding the backing
+    /// when no more space is left.
     ///
-    /// Returns the number of bytes which have been read. A return value of 0 indicates either that
-    /// the byte stream is empty or that the buffer is full.
-    fn append_from<R: std::io::Read>(&mut self, stream: &mut R) -> std::io::Result<usize> {
-        let bytes_read = stream.read(&mut self.backing[self.window.end..])?;
+    /// Returns the number of bytes which have been read. A return value of 0 indicates that
+    /// the byte stream is empty or that no more space could be made available.
+    fn append_from<R: std::io::Read>(&mut self, stream: &mut R) -> Result<usize, Status> {
+        if self.window.end >= self.backing.len() {
+            self.grow(self.backing.len())?;
+        }
+
+        let bytes_read = stream
+            .read(&mut self.backing[self.window.end..])
+            .map_err(Status::internal)?;
+
         self.window.end += bytes_read;
+
+        debug_assert!(self.window.end <= self.backing.len());
 
         Ok(bytes_read)
     }
 }
 
-impl<'buf, 'data, 'reader, R: std::io::Read> BufReader<'buf, 'data, 'reader, R> {
-    pub(crate) fn new(buffer: &'buf mut BufferForReading<'data>, reader: &'reader mut R) -> Self {
+impl<'buf, 'reader, R, A: Allocator> BufReader<'buf, 'reader, R, A>
+where
+    R: std::io::Read,
+{
+    /// New [`BufReader`]s cannot be created by the user: they are only exposed by [`read_in`] as
+    /// a safe reading interface.
+    ///
+    /// [`read_in`]: Buffer::read_in
+    pub(crate) fn new(buffer: &'buf mut BufferForReading<A>, reader: &'reader mut R) -> Self {
         Self { buffer, reader }
     }
 
@@ -111,8 +136,8 @@ impl<'buf, 'data, 'reader, R: std::io::Read> BufReader<'buf, 'data, 'reader, R> 
     ///
     /// # Errors
     ///
-    /// Returns [`ContentTooLarge`] if there is not enough space left in the buffer to write all
-    /// parsed bytes.
+    /// Returns [`ContentTooLarge`] if the buffer's allocator can no longer expand the buffer to
+    /// write all parsed bytes.
     ///
     /// Returns [`RequestTimetout`] if no bytes are left to consume and parsing still fails.
     ///
@@ -122,10 +147,14 @@ impl<'buf, 'data, 'reader, R: std::io::Read> BufReader<'buf, 'data, 'reader, R> 
     /// # Examples
     ///
     /// ```rust
+    /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
+    /// # #[cfg(feature = "nightly")]
+    /// # use std::alloc::Global;
+    /// # #[cfg(not(feature = "nightly"))]
+    /// # use allocator_api2::alloc::Global;
     /// #
-    /// # let mut backing_buffer = [0; 8 * KB];
-    /// # let mut buffer = BufferForReading::new(&mut backing_buffer);
+    /// # let mut buffer = BufferForReading::new(Global);
     /// #
     /// # let mut backing_stream = *b"GET / HTTP/1.1\r\n\r\n";
     /// # let mut stream = ByteStream::pre_populate(&mut backing_stream);
@@ -164,14 +193,7 @@ impl<'buf, 'data, 'reader, R: std::io::Read> BufReader<'buf, 'data, 'reader, R> 
                 break Ok(self.buffer.process(index));
             }
 
-            if self.buffer.is_full() {
-                return Err(Status::ContentTooLarge);
-            }
-
-            let new_bytes = self
-                .buffer
-                .append_from(self.reader)
-                .map_err(Status::internal)?;
+            let new_bytes = self.buffer.append_from(self.reader)?;
 
             if new_bytes == 0 {
                 return Err(Status::RequestTimetout);
@@ -184,9 +206,8 @@ impl<'buf, 'data, 'reader, R: std::io::Read> BufReader<'buf, 'data, 'reader, R> 
     }
 }
 
-impl<'buf, 'data, R> std::fmt::Debug for BufReader<'buf, 'data, '_, R>
+impl<R, A: Allocator> std::fmt::Debug for BufReader<'_, '_, R, A>
 where
-    'data: 'buf,
     R: std::io::Read,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -212,7 +233,7 @@ mod validate {
         let generator = (
             // Number of bytes to read
             bolero::produce::<usize>().with().bounds(..MAX_SIZE),
-            // Read buffer capacity, cannot be 0
+            // Initial buffer capacity, cannot be 0
             bolero::produce::<usize>().with().bounds(1..MAX_SIZE),
         );
 
