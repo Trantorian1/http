@@ -9,7 +9,7 @@ where
     W: std::io::Write,
 {
     arena: &'buf Arena,
-    buffer: BufferForWriting<&'buf Arena>,
+    buffer: BufferForWriting<'buf>,
     stream: &'writer mut W,
 }
 
@@ -18,11 +18,7 @@ where
     W: std::io::Write,
 {
     /// Creates a new request builder.
-    pub fn new(
-        arena: &'buf Arena,
-        buffer: BufferForWriting<&'buf Arena>,
-        stream: &'writer mut W,
-    ) -> Self {
+    pub fn new(arena: &'buf Arena, buffer: BufferForWriting<'buf>, stream: &'writer mut W) -> Self {
         Self {
             arena,
             buffer,
@@ -75,7 +71,7 @@ where
     W: std::io::Write,
 {
     arena: &'buf Arena,
-    buffer: BufferForWriting<&'buf Arena>,
+    buffer: BufferForWriting<'buf>,
     stream: &'writer mut W,
 
     method: &'static [u8],
@@ -89,11 +85,7 @@ where
     /// Crates a new [`GET`] request line.
     ///
     /// [`GET`]: methods::GET
-    pub fn get(
-        arena: &'buf Arena,
-        buffer: BufferForWriting<&'buf Arena>,
-        stream: &'writer mut W,
-    ) -> Self {
+    pub fn get(arena: &'buf Arena, buffer: BufferForWriting<'buf>, stream: &'writer mut W) -> Self {
         Self {
             arena,
             buffer,

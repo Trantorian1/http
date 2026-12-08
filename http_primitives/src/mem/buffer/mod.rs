@@ -7,14 +7,11 @@ mod write;
 mod invariants;
 
 #[cfg(feature = "nightly")]
-use std::alloc::Allocator;
-#[cfg(feature = "nightly")]
 use std::vec::Vec;
 
 #[cfg(not(feature = "nightly"))]
-use allocator_api2::alloc::Allocator;
-#[cfg(not(feature = "nightly"))]
 use allocator_api2::vec::Vec;
+use http_alloc::arena::Arena;
 pub use read::BufReader;
 pub use write::BufWriter;
 
@@ -24,54 +21,52 @@ use crate::status::Status;
 /// A buffer which can **ONLY** be used for [reading].
 ///
 /// [reading]: BufReader
-pub type BufferForReading<A> = Buffer<A, read::ReadIn>;
+pub type BufferForReading<'arena> = Buffer<'arena, read::ReadIn>;
 
 /// A buffer which can **ONLY** be used for [writing].
 ///
 /// [writing]: BufWriter
-pub type BufferForWriting<A> = Buffer<A, write::WriteOut>;
+pub type BufferForWriting<'arena> = Buffer<'arena, write::WriteOut>;
 
 /// Minimum backing size a [`Buffer`] expands to on its first growth.
 const GROWTH_FLOOR: usize = 8 * KB;
 
 /// Growable sliding view buffer which guards against invalid writes and ensures proper flushing.
 ///
-/// The backing memory is owned by an [`Allocator`]: a [`Buffer`] starts empty and expands on
+/// The backing memory is allocated from an [`Arena`]: a [`Buffer`] starts empty and expands on
 /// demand as data is read into or written to it.
-pub struct Buffer<A: Allocator, Mode> {
-    backing: Vec<u8, A>,
+pub struct Buffer<'arena, Mode> {
+    backing: Vec<u8, &'arena Arena>,
     window: std::ops::Range<usize>,
 
     _phantom: std::marker::PhantomData<Mode>,
 }
 
-impl<A: Allocator, Mode> Buffer<A, Mode> {
-    /// Creates a new empty [`Buffer`] backed by `alloc`.
+impl<'arena, Mode> Buffer<'arena, Mode> {
+    /// Creates a new empty [`Buffer`] backed by `arena`.
     ///
     /// # Examples
     ///
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # #[cfg(feature = "nightly")]
-    /// # use std::alloc::Global;
-    /// # #[cfg(not(feature = "nightly"))]
-    /// # use allocator_api2::alloc::Global;
+    /// # use http_alloc::arena::Arena;
     /// #
-    /// let buffer = BufferForReading::new(Global);
+    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// let buffer = BufferForReading::new(&arena);
     ///
     /// assert!(buffer.is_empty());
     /// ```
-    pub fn new(alloc: A) -> Self {
+    pub fn new(arena: &'arena Arena) -> Self {
         Self {
-            backing: Vec::new_in(alloc),
+            backing: Vec::new_in(arena),
             window: 0..0,
 
             _phantom: std::marker::PhantomData,
         }
     }
 
-    /// Creates a new [`Buffer`] using `contents` as initialized memory, allocated through `alloc`.
+    /// Creates a new [`Buffer`] using `contents` as initialized memory, allocated through `arena`.
     /// This can be useful for testing, for example.
     ///
     /// # Panics
@@ -83,19 +78,17 @@ impl<A: Allocator, Mode> Buffer<A, Mode> {
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # #[cfg(feature = "nightly")]
-    /// # use std::alloc::Global;
-    /// # #[cfg(not(feature = "nightly"))]
-    /// # use allocator_api2::alloc::Global;
+    /// # use http_alloc::arena::Arena;
     /// #
-    /// let buffer = BufferForReading::pre_populate(&[0, 1, 2, 3, 4, 5, 6, 7], Global);
+    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// let buffer = BufferForReading::pre_populate(&[0, 1, 2, 3, 4, 5, 6, 7], &arena);
     ///
     /// assert_eq!(buffer.as_ref(), &[0, 1, 2, 3, 4, 5, 6, 7]);
     /// ```
-    pub fn pre_populate(contents: &[u8], alloc: A) -> Self {
+    pub fn pre_populate(contents: &[u8], arena: &'arena Arena) -> Self {
         assert_ne!(contents, []);
 
-        let mut backing = Vec::new_in(alloc);
+        let mut backing = Vec::new_in(arena);
         backing.resize(contents.len(), 0);
         backing.copy_from_slice(contents);
 
@@ -151,19 +144,19 @@ impl<A: Allocator, Mode> Buffer<A, Mode> {
     }
 }
 
-impl<A: Allocator, Mode> AsRef<[u8]> for Buffer<A, Mode> {
+impl<Mode> AsRef<[u8]> for Buffer<'_, Mode> {
     fn as_ref(&self) -> &[u8] {
         &self.backing[self.window.clone()]
     }
 }
 
-impl<A: Allocator, Mode> std::fmt::Debug for Buffer<A, Mode> {
+impl<Mode> std::fmt::Debug for Buffer<'_, Mode> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:?}", self.as_ref())
     }
 }
 
-impl<A: Allocator, Mode> std::ops::Index<std::ops::Range<usize>> for Buffer<A, Mode> {
+impl<Mode> std::ops::Index<std::ops::Range<usize>> for Buffer<'_, Mode> {
     type Output = [u8];
 
     fn index(&self, range: std::ops::Range<usize>) -> &Self::Output {
@@ -171,7 +164,7 @@ impl<A: Allocator, Mode> std::ops::Index<std::ops::Range<usize>> for Buffer<A, M
     }
 }
 
-impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeInclusive<usize>> for Buffer<A, Mode> {
+impl<Mode> std::ops::Index<std::ops::RangeInclusive<usize>> for Buffer<'_, Mode> {
     type Output = [u8];
 
     fn index(&self, range: std::ops::RangeInclusive<usize>) -> &Self::Output {
@@ -179,7 +172,7 @@ impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeInclusive<usize>> for Bu
     }
 }
 
-impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeFrom<usize>> for Buffer<A, Mode> {
+impl<Mode> std::ops::Index<std::ops::RangeFrom<usize>> for Buffer<'_, Mode> {
     type Output = [u8];
 
     fn index(&self, range: std::ops::RangeFrom<usize>) -> &Self::Output {
@@ -187,7 +180,7 @@ impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeFrom<usize>> for Buffer<
     }
 }
 
-impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeTo<usize>> for Buffer<A, Mode> {
+impl<Mode> std::ops::Index<std::ops::RangeTo<usize>> for Buffer<'_, Mode> {
     type Output = [u8];
 
     fn index(&self, range: std::ops::RangeTo<usize>) -> &Self::Output {
@@ -195,7 +188,7 @@ impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeTo<usize>> for Buffer<A,
     }
 }
 
-impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeFull> for Buffer<A, Mode> {
+impl<Mode> std::ops::Index<std::ops::RangeFull> for Buffer<'_, Mode> {
     type Output = [u8];
 
     fn index(&self, _range: std::ops::RangeFull) -> &Self::Output {
@@ -205,39 +198,23 @@ impl<A: Allocator, Mode> std::ops::Index<std::ops::RangeFull> for Buffer<A, Mode
 
 #[cfg(test)]
 mod test {
-    #[cfg(feature = "nightly")]
-    use std::alloc::AllocError;
-    #[cfg(feature = "nightly")]
-    use std::alloc::Allocator;
-    #[cfg(feature = "nightly")]
-    use std::alloc::Global;
-
-    #[cfg(not(feature = "nightly"))]
-    use allocator_api2::alloc::AllocError;
-    #[cfg(not(feature = "nightly"))]
-    use allocator_api2::alloc::Allocator;
-    #[cfg(not(feature = "nightly"))]
-    use allocator_api2::alloc::Global;
-
     use super::*;
     use crate::prelude::*;
 
     const SIZE: usize = 64;
     const _: () = assert!(SIZE >= 16);
 
-    /// An allocator which always fails, used to exercise allocation failure paths.
-    struct FailingAlloc;
+    /// An arena which has been mostly exhausted, so that a [`Buffer`]'s first growth — which
+    /// targets [`GROWTH_FLOOR`] — cannot be satisfied. Used to exercise allocation failure paths.
+    fn exhausted_arena() -> Arena {
+        let arena = Arena::new(64 * KB).unwrap();
 
-    // SAFETY: `allocate` never hands out memory, and `deallocate` is never reached.
-    unsafe impl Allocator for FailingAlloc {
-        fn allocate(
-            &self,
-            _layout: std::alloc::Layout,
-        ) -> Result<std::ptr::NonNull<[u8]>, AllocError> {
-            Err(AllocError)
-        }
+        // Hog all but a few KiB of the arena. `forget` keeps the allocation from being reclaimed,
+        // leaving the arena exhausted for the lifetime of the test.
+        let hog: Vec<u8, &Arena> = Vec::with_capacity_in(60 * KB, &arena);
+        std::mem::forget(hog);
 
-        unsafe fn deallocate(&self, _ptr: std::ptr::NonNull<u8>, _layout: std::alloc::Layout) {}
+        arena
     }
 
     #[rstest::fixture]
@@ -247,35 +224,40 @@ mod test {
 
     #[rstest::rstest]
     fn index_range_base(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&array, Global);
+        let arena = Arena::new(SIZE).unwrap();
+        let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[1..10], oracle[1..10]);
     }
 
     #[rstest::rstest]
     fn index_range_inclusive(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&array, Global);
+        let arena = Arena::new(SIZE).unwrap();
+        let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[1..=10], oracle[1..=10]);
     }
 
     #[rstest::rstest]
     fn index_range_from(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&array, Global);
+        let arena = Arena::new(SIZE).unwrap();
+        let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[1..], oracle[1..]);
     }
 
     #[rstest::rstest]
     fn index_range_to(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&array, Global);
+        let arena = Arena::new(SIZE).unwrap();
+        let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[..SIZE], oracle[..SIZE]);
     }
 
     #[rstest::rstest]
     fn index_range_full(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let buffer = BufferForReading::pre_populate(&array, Global);
+        let arena = Arena::new(SIZE).unwrap();
+        let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[..], oracle[..]);
     }
@@ -287,7 +269,8 @@ mod test {
         let mut stream_backing = [0u8; TEN_KB];
         let mut stream = ByteStream::any(&mut stream_backing, 0, TEN_KB);
 
-        let mut buffer = BufferForReading::new(Global);
+        let arena = Arena::new(64 * KB).unwrap();
+        let mut buffer = BufferForReading::new(&arena);
 
         let parser = |data: &[u8]| {
             if data.len() >= TEN_KB {
@@ -309,7 +292,8 @@ mod test {
         let mut stream_backing = [0u8; TEN_KB];
         let mut stream = ByteStream::new(&mut stream_backing);
 
-        let mut buffer = BufferForWriting::new(Global);
+        let arena = Arena::new(64 * KB).unwrap();
+        let mut buffer = BufferForWriting::new(&arena);
 
         let data = [7u8; TEN_KB];
 
@@ -322,7 +306,8 @@ mod test {
 
     #[test]
     fn growth_failure_read_maps_content_too_large() {
-        let mut buffer = BufferForReading::new(FailingAlloc);
+        let arena = exhausted_arena();
+        let mut buffer = BufferForReading::new(&arena);
 
         let mut stream_backing = *b"data";
         let mut stream = ByteStream::pre_populate(&mut stream_backing);
@@ -334,7 +319,8 @@ mod test {
 
     #[test]
     fn growth_failure_write_errors() {
-        let mut buffer = BufferForWriting::new(FailingAlloc);
+        let arena = exhausted_arena();
+        let mut buffer = BufferForWriting::new(&arena);
 
         let mut stream_backing = [0u8; 8];
         let mut stream = ByteStream::new(&mut stream_backing);
@@ -346,7 +332,8 @@ mod test {
 
     #[test]
     fn clear_then_reuse() {
-        let mut buffer = BufferForReading::pre_populate(b"abcd", Global);
+        let arena = Arena::new(64 * KB).unwrap();
+        let mut buffer = BufferForReading::pre_populate(b"abcd", &arena);
 
         assert_eq!(buffer.len(), 4);
 

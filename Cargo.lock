@@ -282,6 +282,7 @@ version = "0.0.1"
 dependencies = [
  "allocator-api2",
  "bolero",
+ "http_alloc",
  "macro_derive",
  "macro_util",
  "memchr",

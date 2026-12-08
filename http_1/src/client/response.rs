@@ -1,4 +1,3 @@
-use http_alloc::arena::Arena;
 use http_primitives::prelude::*;
 
 use crate::prelude::*;
@@ -8,7 +7,7 @@ pub struct Response<'buf, 'reader, R>
 where
     R: std::io::Read,
 {
-    buffer: BufferForReading<&'buf Arena>,
+    buffer: BufferForReading<'buf>,
     stream: &'reader mut R,
 }
 
@@ -17,7 +16,7 @@ where
     R: std::io::Read,
 {
     /// Creates a new response handler.
-    pub fn new(buffer: BufferForReading<&'buf Arena>, stream: &'reader mut R) -> Self {
+    pub fn new(buffer: BufferForReading<'buf>, stream: &'reader mut R) -> Self {
         Self { buffer, stream }
     }
 
@@ -63,7 +62,7 @@ where
 /// The backing buffer is reclaimed when the `struct` is dropped, returning its memory to the
 /// arena.
 pub struct ResponseInfo<'buf> {
-    buffer: BufferForReading<&'buf Arena>,
+    buffer: BufferForReading<'buf>,
 
     protocol: std::ops::Range<usize>,
     status: std::ops::Range<usize>,

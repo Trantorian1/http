@@ -1,8 +1,4 @@
-#[cfg(feature = "nightly")]
-use std::alloc::Global;
-
-#[cfg(not(feature = "nightly"))]
-use allocator_api2::alloc::Global;
+use http_alloc::arena::Arena;
 
 use crate::prelude::*;
 
@@ -16,7 +12,8 @@ pub(crate) fn buffer_write_invariant_problem(n_write: usize, capacity: usize) {
     let mut stream = ByteStream::new(&mut stream_backing);
 
     let buffer_backing = [0; MAX_SIZE];
-    let mut buffer = BufferForWriting::pre_populate(&buffer_backing[..capacity], Global);
+    let arena = Arena::new(32 * KB).unwrap();
+    let mut buffer = BufferForWriting::pre_populate(&buffer_backing[..capacity], &arena);
 
     buffer
         .write_out(&mut stream, |writer| writer.write(&bytes[..n_write]))
@@ -50,14 +47,15 @@ pub(crate) fn buffer_read_invariant_problem(
     let mut stream = ByteStream::any(&mut stream_backing, 0, n_read);
 
     let buffer_backing = [0; MAX_SIZE];
-    let mut buffer = BufferForReading::pre_populate(&buffer_backing[..capacity.get()], Global);
+    let arena = Arena::new(32 * KB).unwrap();
+    let mut buffer = BufferForReading::pre_populate(&buffer_backing[..capacity.get()], &arena);
 
     let res = buffer.read_in(&mut stream, |reader| reader.read(parser));
 
     // The buffer grows on demand, so a chunk larger than the initial capacity is still readable;
     // only a chunk larger than the stream itself can time out.
     if chunk.get() > n_read {
-        assert_eq!(res, Err(Status::RequestTimetout));
+        assert_eq!(res, Err(Status::RequestTimeout));
     } else {
         assert_eq!(res, Ok(0..chunk.get()));
     }

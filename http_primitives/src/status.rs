@@ -47,7 +47,7 @@ pub enum Status {
     /// > complete request message within the time that it was prepared to wait."_
     ///
     /// [RFC9110]: https://www.rfc-editor.org/info/rfc9110/#name-408-request-timeout
-    RequestTimetout = 408,
+    RequestTimeout = 408,
 
     /// See [RFC9110], 413 Content Too Large
     ///
@@ -116,7 +116,7 @@ impl Status {
 
             Self::BadRequest => b"400",
             Self::NotFound => b"404",
-            Self::RequestTimetout => b"408",
+            Self::RequestTimeout => b"408",
             Self::ContentTooLarge => b"413",
 
             Self::InternalServerError(_) => b"500",
@@ -138,7 +138,7 @@ impl Status {
 
             Status::BadRequest => b"Bad Request",
             Status::NotFound => b"Not Found",
-            Status::RequestTimetout => b"Request Timeout",
+            Status::RequestTimeout => b"Request Timeout",
             Status::ContentTooLarge => b"Content Too Large",
 
             Status::InternalServerError(_) => b"Internal Server Error",

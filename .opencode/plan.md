@@ -174,7 +174,7 @@ Section 1 notes:
       → `resize` + `map_err(|_| ContentTooLarge)`; `AsRef`/`Index`/`Debug` kept.
 - [x] `BufReader`: `'data` dropped; `BufReader<'buf, 'reader, R, A>`; `append_from` grows when
       full and returns `Result<usize, Status>`; `read` loop: growth failure → `ContentTooLarge`,
-      io error → `Status::internal`, 0 bytes → `RequestTimetout`; window-bounds asserts kept.
+      io error → `Status::internal`, 0 bytes → `RequestTimeout`; window-bounds asserts kept.
 - [x] `BufWriter`: `BufWriter<'buf, 'writer, W, A>`; `append_to` grows to fit per write, falling
       back to today's partition-flush on growth failure; capacity-0 + growth failure →
       `io::Error::other` (fixes the empty-buffer infinite loop); `flush` returns `io::Result`.
@@ -182,7 +182,7 @@ Section 1 notes:
       deviation) + `#![cfg_attr(feature = "nightly", feature(allocator_api))]` hidden line
       (rustdoc hoists it; fixes nightly `E0658` the same way Section 1 did for `http_alloc`).
 - [x] `invariants.rs`: harnesses reworked for the Vec-based buffer (`pre_populate` + `Global`);
-      the read harness's `ContentTooLarge` expectation replaced by `RequestTimetout`-only
+      the read harness's `ContentTooLarge` expectation replaced by `RequestTimeout`-only
       (growth means chunk > initial capacity no longer fails).
 - [x] Unit tests: `growth_beyond_floor_read`/`_write` (10 KB — exercises floor + doubling),
       `growth_failure_read_maps_content_too_large`/`_write_errors` (a `FailingAlloc` test

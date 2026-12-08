@@ -58,9 +58,10 @@ impl Server {
         RequestHandle {
             stream,
             arena: &self.arena,
-            // Declared in reverse allocation order (response → url → request) so that the arena
-            // is reclaimed LIFO, both by the explicit drops in `respond` and by auto-drop if
-            // `respond` is never called.
+            // Note: none of these allocate yet. The buffers allocate lazily from the arena during
+            // I/O, in the order request → url → response. The fields are declared in the reverse
+            // order so the arena is reclaimed LIFO, both by the explicit drops in `respond` and by
+            // auto-drop if `respond` is never called.
             buffer_response: BufferForWriting::new(&self.arena),
             buffer_url: Vec::new_in(&self.arena),
             buffer_request: BufferForReading::new(&self.arena),
@@ -80,10 +81,11 @@ where
 {
     stream: &'stream mut RW,
     arena: &'buf Arena,
-    // Declared in reverse allocation order (response → url → request).
-    buffer_response: BufferForWriting<&'buf Arena>,
+    // Declared in the reverse of the lazy allocation order (request → url → response), so that
+    // dropping the fields in order reclaims the arena LIFO.
+    buffer_response: BufferForWriting<'buf>,
     buffer_url: Vec<u8, &'buf Arena>,
-    buffer_request: BufferForReading<&'buf Arena>,
+    buffer_request: BufferForReading<'buf>,
 }
 
 impl<RW> RequestHandle<'_, '_, RW>
@@ -139,5 +141,51 @@ where
             .field("buffer_response", &self.buffer_response)
             .field("buffer_url", &self.buffer_url)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use http_primitives::prelude::*;
+
+    use super::Server;
+    use crate::client::Client;
+
+    /// Ensures the server's arena is fully reclaimed after a request is responded to.
+    ///
+    /// This lives next to [`Server`] so it can assert on the private `arena` field directly,
+    /// without leaking any internal data through the public API. It deliberately duplicates the
+    /// reclamation assertion inside [`RequestHandle::respond`]: if that assertion is ever removed
+    /// by a future refactor, this test still catches a leak.
+    #[test]
+    fn reclaims_arena_after_request() {
+        let mut client = Client::new(16 * KB).unwrap();
+        let mut server = Server::new(32 * KB).unwrap();
+
+        let mut stream_backing = [0; 1024];
+        let mut stream = ByteStream::new(&mut stream_backing);
+
+        client
+            .request(&mut stream)
+            .get()
+            .target(b"/")
+            .send()
+            .expect("send should not fail");
+
+        server.process(&mut stream).respond(|_request, response| {
+            response
+                .with_status_code(Status::Ok)
+                .send()
+                .expect("send should not fail");
+
+            Ok(())
+        });
+
+        assert!(
+            server.arena.is_empty(),
+            "arena should be fully reclaimed after responding to a request"
+        );
     }
 }

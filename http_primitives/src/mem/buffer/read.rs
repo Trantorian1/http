@@ -1,8 +1,3 @@
-#[cfg(feature = "nightly")]
-use std::alloc::Allocator;
-
-#[cfg(not(feature = "nightly"))]
-use allocator_api2::alloc::Allocator;
 use macro_util::prelude::*;
 
 use crate::prelude::*;
@@ -11,20 +6,20 @@ use crate::prelude::*;
 pub struct ReadIn;
 
 /// Misuse-resistant byte stream parser, allowing for zero-copy parsing of incoming data streams.
-/// Because the backing memory is allocator managed, byte streams are limited in size to the
-/// amount of memory the [`Buffer`]'s allocator can hand out. Parsing a stream which cannot be
-/// expanded any further will result in a [`ContentTooLarge`] error.
+/// Because the backing memory is arena managed, byte streams are limited in size to the amount of
+/// memory the [`Buffer`]'s arena can hand out. Parsing a stream which cannot be expanded any
+/// further will result in a [`ContentTooLarge`] error.
 ///
 /// [`ContentTooLarge`]: Status::ContentTooLarge
-pub struct BufReader<'buf, 'reader, R, A: Allocator>
+pub struct BufReader<'buf, 'arena, 'reader, R>
 where
     R: std::io::Read,
 {
-    buffer: &'buf mut BufferForReading<A>,
+    buffer: &'buf mut BufferForReading<'arena>,
     reader: &'reader mut R,
 }
 
-impl<A: Allocator> Buffer<A, ReadIn> {
+impl<'arena> Buffer<'arena, ReadIn> {
     /// Parse in a byte stream. See [`BufReader`] for a list of available methods.
     ///
     /// # Errors
@@ -39,12 +34,10 @@ impl<A: Allocator> Buffer<A, ReadIn> {
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # #[cfg(feature = "nightly")]
-    /// # use std::alloc::Global;
-    /// # #[cfg(not(feature = "nightly"))]
-    /// # use allocator_api2::alloc::Global;
+    /// # use http_alloc::arena::Arena;
     /// #
-    /// # let mut buffer = BufferForReading::new(Global);
+    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// # let mut buffer = BufferForReading::new(&arena);
     /// #
     /// # let mut backing_stream = *b"GET / HTTP/1.1\r\n\r\n";
     /// # let mut stream = ByteStream::pre_populate(&mut backing_stream);
@@ -72,7 +65,7 @@ impl<A: Allocator> Buffer<A, ReadIn> {
     pub fn read_in<'buf, 'reader, R, T>(
         &'buf mut self,
         reader: &'reader mut R,
-        apply_reads: impl FnOnce(&mut BufReader<'buf, 'reader, R, A>) -> Result<T, Status>,
+        apply_reads: impl FnOnce(&mut BufReader<'buf, 'arena, 'reader, R>) -> Result<T, Status>,
     ) -> Result<T, Status>
     where
         R: std::io::Read,
@@ -120,7 +113,7 @@ impl<A: Allocator> Buffer<A, ReadIn> {
     }
 }
 
-impl<'buf, 'reader, R, A: Allocator> BufReader<'buf, 'reader, R, A>
+impl<'buf, 'arena, 'reader, R> BufReader<'buf, 'arena, 'reader, R>
 where
     R: std::io::Read,
 {
@@ -128,7 +121,7 @@ where
     /// a safe reading interface.
     ///
     /// [`read_in`]: Buffer::read_in
-    pub(crate) fn new(buffer: &'buf mut BufferForReading<A>, reader: &'reader mut R) -> Self {
+    pub(crate) fn new(buffer: &'buf mut BufferForReading<'arena>, reader: &'reader mut R) -> Self {
         Self { buffer, reader }
     }
 
@@ -136,10 +129,10 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`ContentTooLarge`] if the buffer's allocator can no longer expand the buffer to
+    /// Returns [`ContentTooLarge`] if the buffer's arena can no longer expand the buffer to
     /// write all parsed bytes.
     ///
-    /// Returns [`RequestTimetout`] if no bytes are left to consume and parsing still fails.
+    /// Returns [`RequestTimeout`] if no bytes are left to consume and parsing still fails.
     ///
     /// Returns an [`InternalServerError`] wrapping an [`io::Error`] if the underlying reader fails
     /// to read new bytes.
@@ -149,12 +142,10 @@ where
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # #[cfg(feature = "nightly")]
-    /// # use std::alloc::Global;
-    /// # #[cfg(not(feature = "nightly"))]
-    /// # use allocator_api2::alloc::Global;
+    /// # use http_alloc::arena::Arena;
     /// #
-    /// # let mut buffer = BufferForReading::new(Global);
+    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// # let mut buffer = BufferForReading::new(&arena);
     /// #
     /// # let mut backing_stream = *b"GET / HTTP/1.1\r\n\r\n";
     /// # let mut stream = ByteStream::pre_populate(&mut backing_stream);
@@ -181,7 +172,7 @@ where
     /// ```
     ///
     /// [`ContentTooLarge`]: Status::ContentTooLarge
-    /// [`RequestTimetout`]: Status::RequestTimetout
+    /// [`RequestTimeout`]: Status::RequestTimeout
     /// [`InternalServerError`]: Status::InternalServerError
     /// [`io::Error`]: std::io::Error
     pub fn read(
@@ -196,7 +187,7 @@ where
             let new_bytes = self.buffer.append_from(self.reader)?;
 
             if new_bytes == 0 {
-                return Err(Status::RequestTimetout);
+                return Err(Status::RequestTimeout);
             }
         }
     }
@@ -206,7 +197,7 @@ where
     }
 }
 
-impl<R, A: Allocator> std::fmt::Debug for BufReader<'_, '_, R, A>
+impl<R> std::fmt::Debug for BufReader<'_, '_, '_, R>
 where
     R: std::io::Read,
 {

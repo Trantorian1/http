@@ -1,4 +1,3 @@
-use http_alloc::arena::Arena;
 use http_primitives::prelude::*;
 
 use crate::prelude::*;
@@ -28,7 +27,7 @@ pub struct Response<'buf, 'arena, W>
 where
     W: std::io::Write,
 {
-    buffer: &'buf mut BufferForWriting<&'arena Arena>,
+    buffer: &'buf mut BufferForWriting<'arena>,
     stream: &'buf mut W,
 
     // content
@@ -43,7 +42,7 @@ where
     W: std::io::Write,
 {
     /// Initializes a new [`Response`]
-    pub fn new(buffer: &'buf mut BufferForWriting<&'arena Arena>, stream: &'buf mut W) -> Self {
+    pub fn new(buffer: &'buf mut BufferForWriting<'arena>, stream: &'buf mut W) -> Self {
         Self {
             stream,
             status: Status::default(),

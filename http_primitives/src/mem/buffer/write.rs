@@ -1,9 +1,3 @@
-#[cfg(feature = "nightly")]
-use std::alloc::Allocator;
-
-#[cfg(not(feature = "nightly"))]
-use allocator_api2::alloc::Allocator;
-
 use crate::prelude::*;
 
 #[derive(Debug)]
@@ -13,15 +7,15 @@ pub struct WriteOut;
 /// to push to a given [`Writer`] while handling flushing and other buffering operations.
 ///
 /// [`Writer`]: std::io::Write
-pub struct BufWriter<'buf, 'writer, W, A: Allocator>
+pub struct BufWriter<'buf, 'arena, 'writer, W>
 where
     W: std::io::Write,
 {
-    buffer: &'buf mut BufferForWriting<A>,
+    buffer: &'buf mut BufferForWriting<'arena>,
     writer: &'writer mut W,
 }
 
-impl<A: Allocator> Buffer<A, WriteOut> {
+impl<'arena> Buffer<'arena, WriteOut> {
     /// Writes out a set of bytes to a [`Writer`], guaranteeing proper flushing. See [`BufWriter`]
     /// for a list of available writing methods.
     ///
@@ -35,12 +29,10 @@ impl<A: Allocator> Buffer<A, WriteOut> {
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # #[cfg(feature = "nightly")]
-    /// # use std::alloc::Global;
-    /// # #[cfg(not(feature = "nightly"))]
-    /// # use allocator_api2::alloc::Global;
+    /// # use http_alloc::arena::Arena;
     /// #
-    /// # let mut buffer = BufferForWriting::new(Global);
+    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// # let mut buffer = BufferForWriting::new(&arena);
     /// #
     /// # let mut backing_stream = [0; 8 * KB];
     /// # let mut stream = ByteStream::new(&mut backing_stream);
@@ -53,7 +45,7 @@ impl<A: Allocator> Buffer<A, WriteOut> {
     pub fn write_out<'buf, 'writer, W>(
         &'buf mut self,
         writer: &'writer mut W,
-        apply_writes: impl FnOnce(&mut BufWriter<'buf, 'writer, W, A>) -> std::io::Result<()>,
+        apply_writes: impl FnOnce(&mut BufWriter<'buf, 'arena, 'writer, W>) -> std::io::Result<()>,
     ) -> std::io::Result<()>
     where
         W: std::io::Write,
@@ -62,8 +54,16 @@ impl<A: Allocator> Buffer<A, WriteOut> {
         self.clear();
 
         let mut buf_writer = BufWriter::new(self, writer);
-        apply_writes(&mut buf_writer)?;
-        buf_writer.flush()
+        let applied = apply_writes(&mut buf_writer);
+
+        // Flush unconditionally: even if the writes failed, we must not silently drop any bytes
+        // which made it into the buffer.
+        let flushed = buf_writer.flush();
+
+        // Prefer the writes error (the root cause) when both fail.
+        applied?;
+
+        flushed
     }
 
     /// Appends data to the [`Buffer`], returning any bytes which could not be written. If this
@@ -96,7 +96,7 @@ impl<A: Allocator> Buffer<A, WriteOut> {
     }
 }
 
-impl<'buf, 'writer, W, A: Allocator> BufWriter<'buf, 'writer, W, A>
+impl<'buf, 'arena, 'writer, W> BufWriter<'buf, 'arena, 'writer, W>
 where
     W: std::io::Write,
 {
@@ -104,7 +104,7 @@ where
     /// a safe writing interface.
     ///
     /// [`write_out`]: Buffer::write_out
-    pub(crate) fn new(buffer: &'buf mut BufferForWriting<A>, writer: &'writer mut W) -> Self {
+    pub(crate) fn new(buffer: &'buf mut BufferForWriting<'arena>, writer: &'writer mut W) -> Self {
         Self { buffer, writer }
     }
 
@@ -119,12 +119,10 @@ where
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # #[cfg(feature = "nightly")]
-    /// # use std::alloc::Global;
-    /// # #[cfg(not(feature = "nightly"))]
-    /// # use allocator_api2::alloc::Global;
+    /// # use http_alloc::arena::Arena;
     /// #
-    /// # let mut buffer = BufferForWriting::new(Global);
+    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// # let mut buffer = BufferForWriting::new(&arena);
     /// #
     /// # let mut backing_stream = [0; 8 * KB];
     /// # let mut stream = ByteStream::new(&mut backing_stream);
@@ -155,7 +153,7 @@ where
     }
 }
 
-impl<W, A: Allocator> std::fmt::Debug for BufWriter<'_, '_, W, A>
+impl<W> std::fmt::Debug for BufWriter<'_, '_, '_, W>
 where
     W: std::io::Write,
 {

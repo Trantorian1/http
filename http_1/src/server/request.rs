@@ -47,7 +47,7 @@ pub struct Request<'buf, 'arena, 'reader, R>
 where
     R: std::io::Read,
 {
-    buffer_request: &'buf mut BufferForReading<&'arena Arena>,
+    buffer_request: &'buf mut BufferForReading<'arena>,
     buffer_url: &'buf mut Vec<u8, &'arena Arena>,
     stream: &'reader mut R,
 }
@@ -58,7 +58,7 @@ where
 {
     /// Initializes a new [`Request`].
     pub fn new(
-        buffer_request: &'buf mut BufferForReading<&'arena Arena>,
+        buffer_request: &'buf mut BufferForReading<'arena>,
         buffer_url: &'buf mut Vec<u8, &'arena Arena>,
         stream: &'reader mut R,
     ) -> Self {
