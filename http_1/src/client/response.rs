@@ -58,9 +58,6 @@ where
 }
 
 /// Zero-copy response fields.
-///
-/// The backing buffer is reclaimed when the `struct` is dropped, returning its memory to the
-/// arena.
 pub struct ResponseInfo<'buf> {
     buffer: BufferForReading<'buf>,
 

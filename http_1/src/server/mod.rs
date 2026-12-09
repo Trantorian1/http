@@ -1,10 +1,9 @@
 //! HTTP/1.1 server implementation.
 //!
 //! [`Server`]s are implemented as stateless message handlers: every [`Server::process`] call
-//! creates per-request buffers backed by the server's [`Arena`], which are reclaimed in reverse
-//! allocation order once the request completes. This makes it easy to spawn instances across
-//! multiple threads in order to support concurrent request handling without any form of locking
-//! or memory contention — each thread owning its own [`Server`].
+//! creates per-request buffers backed by the server's [`Arena`]. This makes it easy to spawn
+//! instances across multiple threads for concurrent request handling without any form of locking
+//! or memory contention.
 
 #[cfg(feature = "nightly")]
 use std::vec::Vec;
@@ -34,8 +33,7 @@ pub struct Server {
 }
 
 impl Server {
-    /// Creates a new server instance, reserving `size` bytes of arena memory for per-request
-    /// buffers.
+    /// Creates a new server instance, reserving `size` bytes of arena memory in advance.
     ///
     /// # Errors
     ///
@@ -58,10 +56,17 @@ impl Server {
         RequestHandle {
             stream,
             arena: &self.arena,
-            // Note: none of these allocate yet. The buffers allocate lazily from the arena during
-            // I/O, in the order request → url → response. The fields are declared in the reverse
-            // order so the arena is reclaimed LIFO, both by the explicit drops in `respond` and by
-            // auto-drop if `respond` is never called.
+            // NOTE: allocation order is very important here. Each buffer is backed by a vector
+            // under the hood, and vectors allocate lazily on first push. In order to avoid
+            // polluting the arena with stale allocations, we want to take advantage of
+            // head-allocation optimizations which allow us to grow collections in-place. This is
+            // only possible as long as the currently active collection remains at the HEAD of the
+            // arena. In practice this is often the case, as we first process the request, then use
+            // that buffer to process the request's URL, then use those buffer to output a response.
+            // As long as writes are not interleaved between collections, and as long as collections
+            // are dropped in reverse-allocation order, all available memory will be reclaimed
+            // correctly. You can find this asserted further down in the `respond` method and in the
+            // `reclaims_arena_after_request` test.
             buffer_response: BufferForWriting::new(&self.arena),
             buffer_url: Vec::new_in(&self.arena),
             buffer_request: BufferForReading::new(&self.arena),
@@ -70,19 +75,15 @@ impl Server {
 }
 
 /// TCP input stream parser and response handler.
-///
-/// The per-request buffers are reclaimed by [`RequestHandle::respond`] in reverse allocation
-/// order, after which it is asserted that the arena has fully returned to its resting state: any
-/// violation of the ordering contract fails loudly on the very first request instead of leaking
-/// silently.
 pub struct RequestHandle<'buf, 'stream, RW>
 where
     RW: std::io::Read + std::io::Write,
 {
     stream: &'stream mut RW,
     arena: &'buf Arena,
-    // Declared in the reverse of the lazy allocation order (request → url → response), so that
-    // dropping the fields in order reclaims the arena LIFO.
+    // WARNING: structs in Rust drop their fields in their order of declaration. Here, fields are
+    // specifically declared in reverse-allocation order so that dropping them reclaims spent memory
+    // at the head of the arena. DO NOT CHANGE THE ORDERING OF FIELDS HERE.
     buffer_response: BufferForWriting<'buf>,
     buffer_url: Vec<u8, &'buf Arena>,
     buffer_request: BufferForReading<'buf>,
@@ -93,10 +94,7 @@ where
     RW: std::io::Read + std::io::Write,
 {
     /// Respond to a TCP [`Request`].
-    ///
-    /// # Panics
-    ///
-    /// Panics if the arena did not fully reclaim the per-request buffers.
+    #[allow(clippy::missing_panics_doc)]
     pub fn respond(mut self, f: fn(RequestInfo<'_>, Response<'_, '_, RW>) -> std::io::Result<()>) {
         let request = Request::new(
             &mut self.buffer_request,
@@ -119,14 +117,15 @@ where
         }
 
         // Reclaim the per-request buffers in reverse allocation order, so the arena pops them
-        // back off its head.
+        // back off its head. We could let the request handle handle the drops naturally, but this
+        // is more explicit and allows us to assert right after.
         drop(self.buffer_response);
         drop(self.buffer_url);
         drop(self.buffer_request);
 
         assert!(
             self.arena.is_empty(),
-            "arena did not fully reclaim the per-request buffers"
+            "arena failed to reclaim all response memory"
         );
     }
 }
@@ -153,12 +152,6 @@ mod test {
     use super::Server;
     use crate::client::Client;
 
-    /// Ensures the server's arena is fully reclaimed after a request is responded to.
-    ///
-    /// This lives next to [`Server`] so it can assert on the private `arena` field directly,
-    /// without leaking any internal data through the public API. It deliberately duplicates the
-    /// reclamation assertion inside [`RequestHandle::respond`]: if that assertion is ever removed
-    /// by a future refactor, this test still catches a leak.
     #[test]
     fn reclaims_arena_after_request() {
         let mut client = Client::new(16 * KB).unwrap();

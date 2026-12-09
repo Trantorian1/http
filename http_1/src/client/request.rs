@@ -113,10 +113,7 @@ where
     /// # Errors
     ///
     /// Errors in case writing to the underlying stream fails.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the arena did not fully reclaim the per-request buffer.
+    #[allow(clippy::missing_panics_doc)]
     pub fn send(mut self) -> std::io::Result<()> {
         self.buffer.write_out(self.stream, |writer| {
             writer.write(self.method)?;
@@ -134,7 +131,7 @@ where
 
         assert!(
             self.arena.is_empty(),
-            "arena did not fully reclaim the per-request buffer"
+            "arena failed to reclaim request memory"
         );
 
         Ok(())

@@ -9,7 +9,6 @@ use http_url::prelude::*;
 
 use crate::prelude::*;
 
-/// The backing size the joined request URL is parsed into.
 const URL_CAPACITY: usize = 4 * KB;
 
 /// See [RFC9112], request line.
