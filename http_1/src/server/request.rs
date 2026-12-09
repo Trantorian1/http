@@ -1,9 +1,3 @@
-#[cfg(feature = "nightly")]
-use std::vec::Vec;
-
-#[cfg(not(feature = "nightly"))]
-use allocator_api2::vec::Vec;
-use http_alloc::arena::Arena;
 use http_primitives::prelude::*;
 use http_url::prelude::*;
 
@@ -47,7 +41,7 @@ where
     R: std::io::Read,
 {
     buffer_request: &'buf mut BufferForReading<'arena>,
-    buffer_url: &'buf mut Vec<u8, &'arena Arena>,
+    buffer_url: &'buf mut Vec<u8, &'arena arena::Arena>,
     stream: &'reader mut R,
 }
 
@@ -58,7 +52,7 @@ where
     /// Initializes a new [`Request`].
     pub fn new(
         buffer_request: &'buf mut BufferForReading<'arena>,
-        buffer_url: &'buf mut Vec<u8, &'arena Arena>,
+        buffer_url: &'buf mut Vec<u8, &'arena arena::Arena>,
         stream: &'reader mut R,
     ) -> Self {
         Self {

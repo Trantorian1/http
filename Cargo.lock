@@ -12,19 +12,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "allocator-api2"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c880a97d28a3681c0267bd29cff89621202715b065127cd445fa0f0fe0aa2880"
-dependencies = [
- "serde_core",
-]
-
-[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
+name = "arena"
+version = "0.1.0"
+source = "git+https://github.com/trantorian1/arena#d52cd72b9ecbb573c826b3477afc230a3b0bb10f"
+dependencies = [
+ "region",
+]
 
 [[package]]
 name = "bitflags"
@@ -241,8 +240,7 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 name = "http_1"
 version = "0.0.1"
 dependencies = [
- "allocator-api2",
- "http_alloc",
+ "arena",
  "http_primitives",
  "http_url",
  "lexical-core",
@@ -253,22 +251,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "http_alloc"
-version = "0.1.0"
-dependencies = [
- "allocator-api2",
- "bolero",
- "macro_util",
- "region",
-]
-
-[[package]]
 name = "http_headers"
 version = "0.1.0"
 dependencies = [
- "allocator-api2",
+ "arena",
  "glidesort",
- "http_alloc",
  "http_headers",
  "lexical-core",
  "macro_util",
@@ -280,9 +267,8 @@ dependencies = [
 name = "http_primitives"
 version = "0.0.1"
 dependencies = [
- "allocator-api2",
+ "arena",
  "bolero",
- "http_alloc",
  "macro_derive",
  "macro_util",
  "memchr",
@@ -384,9 +370,9 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "log"
-version = "0.4.33"
+version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ceec5bc11778974d1bcb055b18002eba7f4b3518b6a0081b3af5f21666da9ad"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mach2"
@@ -406,6 +392,7 @@ dependencies = [
 [[package]]
 name = "macro_util"
 version = "0.1.0"
+source = "git+https://github.com/trantorian1/macro_util#c6501edadd01b93bb219e15c5143a6908068c2a0"
 
 [[package]]
 name = "matchers"
@@ -693,9 +680,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.15.2"
+version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
+checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "syn"

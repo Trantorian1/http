@@ -9,9 +9,6 @@ mod invariants;
 #[cfg(feature = "nightly")]
 use std::vec::Vec;
 
-#[cfg(not(feature = "nightly"))]
-use allocator_api2::vec::Vec;
-use http_alloc::arena::Arena;
 pub use read::BufReader;
 pub use write::BufWriter;
 
@@ -35,8 +32,10 @@ const GROWTH_FLOOR: usize = 8 * KB;
 ///
 /// The backing memory is allocated from an [`Arena`]: a [`Buffer`] starts empty and expands on
 /// demand as data is read into or written to it.
+///
+/// [`Arena`]: arena::Arena
 pub struct Buffer<'arena, Mode> {
-    backing: Vec<u8, &'arena Arena>,
+    backing: Vec<u8, &'arena arena::Arena>,
     window: std::ops::Range<usize>,
 
     _phantom: std::marker::PhantomData<Mode>,
@@ -50,14 +49,14 @@ impl<'arena, Mode> Buffer<'arena, Mode> {
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # use http_alloc::arena::Arena;
+    /// # use arena::Arena;
     /// #
-    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// # let arena = arena::Arena::new(64 * KB).unwrap();
     /// let buffer = BufferForReading::new(&arena);
     ///
     /// assert!(buffer.is_empty());
     /// ```
-    pub fn new(arena: &'arena Arena) -> Self {
+    pub fn new(arena: &'arena arena::Arena) -> Self {
         Self {
             backing: Vec::new_in(arena),
             window: 0..0,
@@ -78,14 +77,14 @@ impl<'arena, Mode> Buffer<'arena, Mode> {
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # use http_alloc::arena::Arena;
+    /// # use arena::Arena;
     /// #
-    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// # let arena = arena::Arena::new(64 * KB).unwrap();
     /// let buffer = BufferForReading::pre_populate(&[0, 1, 2, 3, 4, 5, 6, 7], &arena);
     ///
     /// assert_eq!(buffer.as_ref(), &[0, 1, 2, 3, 4, 5, 6, 7]);
     /// ```
-    pub fn pre_populate(contents: &[u8], arena: &'arena Arena) -> Self {
+    pub fn pre_populate(contents: &[u8], arena: &'arena arena::Arena) -> Self {
         assert_ne!(contents, []);
 
         let mut backing = Vec::new_in(arena);
@@ -206,12 +205,12 @@ mod test {
 
     /// An arena which has been mostly exhausted, so that a [`Buffer`]'s first growth — which
     /// targets [`GROWTH_FLOOR`] — cannot be satisfied. Used to exercise allocation failure paths.
-    fn exhausted_arena() -> Arena {
-        let arena = Arena::new(64 * KB).unwrap();
+    fn exhausted_arena() -> arena::Arena {
+        let arena = arena::Arena::new(64 * KB).unwrap();
 
         // Hog all but a few KiB of the arena. `forget` keeps the allocation from being reclaimed,
         // leaving the arena exhausted for the lifetime of the test.
-        let hog: Vec<u8, &Arena> = Vec::with_capacity_in(60 * KB, &arena);
+        let hog: Vec<u8, &arena::Arena> = Vec::with_capacity_in(60 * KB, &arena);
         std::mem::forget(hog);
 
         arena
@@ -224,7 +223,7 @@ mod test {
 
     #[rstest::rstest]
     fn index_range_base(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let arena = Arena::new(SIZE).unwrap();
+        let arena = arena::Arena::new(SIZE).unwrap();
         let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[1..10], oracle[1..10]);
@@ -232,7 +231,7 @@ mod test {
 
     #[rstest::rstest]
     fn index_range_inclusive(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let arena = Arena::new(SIZE).unwrap();
+        let arena = arena::Arena::new(SIZE).unwrap();
         let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[1..=10], oracle[1..=10]);
@@ -240,7 +239,7 @@ mod test {
 
     #[rstest::rstest]
     fn index_range_from(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let arena = Arena::new(SIZE).unwrap();
+        let arena = arena::Arena::new(SIZE).unwrap();
         let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[1..], oracle[1..]);
@@ -248,7 +247,7 @@ mod test {
 
     #[rstest::rstest]
     fn index_range_to(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let arena = Arena::new(SIZE).unwrap();
+        let arena = arena::Arena::new(SIZE).unwrap();
         let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[..SIZE], oracle[..SIZE]);
@@ -256,7 +255,7 @@ mod test {
 
     #[rstest::rstest]
     fn index_range_full(array: [u8; SIZE], #[from(array)] oracle: [u8; SIZE]) {
-        let arena = Arena::new(SIZE).unwrap();
+        let arena = arena::Arena::new(SIZE).unwrap();
         let buffer = BufferForReading::pre_populate(&array, &arena);
 
         pretty_assertions::assert_eq!(buffer[..], oracle[..]);
@@ -269,7 +268,7 @@ mod test {
         let mut stream_backing = [0u8; TEN_KB];
         let mut stream = ByteStream::any(&mut stream_backing, 0, TEN_KB);
 
-        let arena = Arena::new(64 * KB).unwrap();
+        let arena = arena::Arena::new(64 * KB).unwrap();
         let mut buffer = BufferForReading::new(&arena);
 
         let parser = |data: &[u8]| {
@@ -292,7 +291,7 @@ mod test {
         let mut stream_backing = [0u8; TEN_KB];
         let mut stream = ByteStream::new(&mut stream_backing);
 
-        let arena = Arena::new(64 * KB).unwrap();
+        let arena = arena::Arena::new(64 * KB).unwrap();
         let mut buffer = BufferForWriting::new(&arena);
 
         let data = [7u8; TEN_KB];
@@ -332,7 +331,7 @@ mod test {
 
     #[test]
     fn clear_then_reuse() {
-        let arena = Arena::new(64 * KB).unwrap();
+        let arena = arena::Arena::new(64 * KB).unwrap();
         let mut buffer = BufferForReading::pre_populate(b"abcd", &arena);
 
         assert_eq!(buffer.len(), 4);

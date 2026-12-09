@@ -29,7 +29,7 @@ impl<'arena> Buffer<'arena, WriteOut> {
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # use http_alloc::arena::Arena;
+    /// # use arena::Arena;
     /// #
     /// # let arena = Arena::new(64 * KB).unwrap();
     /// # let mut buffer = BufferForWriting::new(&arena);
@@ -119,7 +119,7 @@ where
     /// ```rust
     /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
-    /// # use http_alloc::arena::Arena;
+    /// # use arena::Arena;
     /// #
     /// # let arena = Arena::new(64 * KB).unwrap();
     /// # let mut buffer = BufferForWriting::new(&arena);

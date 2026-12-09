@@ -10,7 +10,6 @@ workspace = true
 [features]
 default = []
 alloc = ["serde/alloc"]
-nightly = ["http_alloc/nightly"]
 
 [dependencies]
 # Parsing
@@ -19,8 +18,7 @@ memchr.workspace = true
 lexical-core.workspace = true
 
 # Allocation
-http_alloc.workspace = true
-allocator-api2.workspace = true
+arena.workspace = true
 glidesort.workspace = true
 
 macro_util.workspace = true
@@ -28,4 +26,3 @@ macro_util.workspace = true
 [dev-dependencies]
 serde = { workspace = true, features = ["std", "derive"] }
 http_headers = { workspace = true, features = ["alloc"] }
-allocator-api2 = { workspace = true, features = ["serde"] }

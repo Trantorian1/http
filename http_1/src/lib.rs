@@ -8,8 +8,6 @@
 //! [build your own HTTP server]: https://app.codecrafters.io/courses/http-server/overview
 //! [RFC9112]: https://datatracker.ietf.org/doc/html/rfc9112
 
-#![cfg_attr(feature = "nightly", feature(allocator_api))]
-
 pub mod client;
 pub mod content;
 pub mod headers;

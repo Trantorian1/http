@@ -3,17 +3,18 @@
     "kani-flake": {
       "inputs": {
         "kani-src": "kani-src",
+        "nixlib": "nixlib",
         "nixpkgs": [
           "nixpkgs"
         ],
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1788253036,
-        "narHash": "sha256-OiMxQ73Wjk9IHrwfZ+pnOp7ufhxGCX8DTuB/1Asdr0I=",
+        "lastModified": 1796815541,
+        "narHash": "sha256-ZoZP1aC/2QVte2AzPH2qGwxfTTQKVd4TLarkrXv0ejc=",
         "owner": "trantorian1",
         "repo": "kani-flake",
-        "rev": "2a3ac125c803df01ce084a53c43b40d0fb404f76",
+        "rev": "a6c233430d7eaa84318083e3c0ca6ea975dc5fb6",
         "type": "github"
       },
       "original": {
@@ -25,18 +26,18 @@
     "kani-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1788232620,
-        "narHash": "sha256-UtxJDeA1aOHJrH2PzfOSUT/zyzOxfvj8y5hT53VlsvY=",
+        "lastModified": 1796691876,
+        "narHash": "sha256-+9mUc9vF6OspGYbXzhOVknJNMxA1s5RLdrcycI32Xg4=",
         "ref": "main",
-        "rev": "b07abe8a72f8eb1ef1ea3521ca6b00a973d341bc",
-        "revCount": 2561,
+        "rev": "2ab619d529aca4f3f24a175a4874adc0ae5b3f02",
+        "revCount": 2752,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/model-checking/kani"
       },
       "original": {
         "ref": "main",
-        "rev": "b07abe8a72f8eb1ef1ea3521ca6b00a973d341bc",
+        "rev": "2ab619d529aca4f3f24a175a4874adc0ae5b3f02",
         "submodules": true,
         "type": "git",
         "url": "https://github.com/model-checking/kani"
@@ -66,11 +67,26 @@
     },
     "nixlib": {
       "locked": {
-        "lastModified": 1793008792,
-        "narHash": "sha256-LfEZqNYu5bLUkNHM11F8HpzKu7lI/p24SAX+0y2DoC8=",
+        "lastModified": 1796813586,
+        "narHash": "sha256-y8fARJNwhbqfHp1USpvcp0ZSUuvTI8jbgRfO36bxxhg=",
         "owner": "nix-util",
         "repo": "nixlib",
-        "rev": "6f574dc8d0c9894483f745cb0183a2b1f085d13c",
+        "rev": "b6f82a82757330a9c09b1768a0fffbd97331d377",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nix-util",
+        "repo": "nixlib",
+        "type": "github"
+      }
+    },
+    "nixlib_2": {
+      "locked": {
+        "lastModified": 1796813586,
+        "narHash": "sha256-y8fARJNwhbqfHp1USpvcp0ZSUuvTI8jbgRfO36bxxhg=",
+        "owner": "nix-util",
+        "repo": "nixlib",
+        "rev": "b6f82a82757330a9c09b1768a0fffbd97331d377",
         "type": "github"
       },
       "original": {
@@ -145,7 +161,7 @@
     "root": {
       "inputs": {
         "kani-flake": "kani-flake",
-        "nixlib": "nixlib",
+        "nixlib": "nixlib_2",
         "nixpkgs": "nixpkgs",
         "opencode-sandbox": "opencode-sandbox"
       }
@@ -158,11 +174,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1787281715,
-        "narHash": "sha256-5yIL5XL31hCZBPWDdUOvUy4cYAl27XZrke7JELhHlnI=",
+        "lastModified": 1796734815,
+        "narHash": "sha256-16u9PWMkrOfMsOO8p2urejRYNYy7N71Dotu7C5t1x08=",
         "owner": "oxalica",
         "repo": "rust-overlay",
-        "rev": "89abdfd661ea493cde2f73d7b1332cb34150aa43",
+        "rev": "00937cecb042acd8f76a06824f4af5c2fad1b043",
         "type": "github"
       },
       "original": {

@@ -2,12 +2,10 @@
 resolver = "3"
 members = [
   "http_1",
-  "http_alloc",
   "http_headers",
   "http_primitives",
   "http_url",
   "macro_derive",
-  "macro_util",
 ]
 
 [workspace.package]
@@ -70,11 +68,9 @@ semicolon_if_nothing_returned = "warn"
 
 [workspace.dependencies]
 # http
-http_1.path = "http_1"
 http_primitives.path = "http_primitives"
 http_url.path = "http_url"
 http_headers.path = "http_headers"
-http_alloc.path = "http_alloc"
 
 # Logging
 tracing = "0.1.44"
@@ -83,12 +79,10 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 # Parsing
 lexical-core = "1.0.6"
 memchr = { version = "2.8.3", default-features = false }
-hex = { version = "0.4.3", default-features = false }
 serde = { version = "1.0.229", default-features = false }
 
 # Allocation
-region = "4.0.2"
-allocator-api2 = "0.4.0"
+arena = { git = "https://github.com/trantorian1/arena", version = "0.1.0" }
 glidesort = "0.1.2"
 
 # Testing
@@ -97,5 +91,5 @@ pretty_assertions = "1.4.1"
 bolero = "0.13.4"
 
 # Utility
-macro_util.path = "macro_util"
 macro_derive.path = "macro_derive"
+macro_util = { git = "https://github.com/trantorian1/macro_util", version = "0.1.0" }

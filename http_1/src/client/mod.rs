@@ -2,7 +2,6 @@
 //!
 //! [`Server`]: crate::Server
 
-use http_alloc::arena::Arena;
 use http_primitives::prelude::*;
 
 mod request;
@@ -16,7 +15,7 @@ pub use response::*;
 /// [stream]: std::net::TcpStream
 #[derive(Debug)]
 pub struct Client {
-    arena: Arena,
+    arena: arena::Arena,
 }
 
 impl Client {
@@ -28,7 +27,7 @@ impl Client {
     /// Returns an I/O error if the arena cannot be allocated.
     pub fn new(size: usize) -> Result<Self, std::io::Error> {
         Ok(Self {
-            arena: Arena::new(size)?,
+            arena: arena::Arena::new(size)?,
         })
     }
 

@@ -1,13 +1,3 @@
-#[cfg(feature = "nightly")]
-use std::alloc::Allocator;
-#[cfg(feature = "nightly")]
-use std::vec::Vec;
-
-#[cfg(not(feature = "nightly"))]
-use allocator_api2::alloc::Allocator;
-#[cfg(not(feature = "nightly"))]
-use allocator_api2::vec::Vec;
-
 use super::bytestr::*;
 use super::error::*;
 
@@ -44,7 +34,7 @@ pub(crate) mod info {
         }
     }
 
-    pub(crate) fn extract<A: Allocator>(
+    pub(crate) fn extract<A: std::alloc::Allocator>(
         mut bytes: &mut [u8],
         alloc: A,
     ) -> Result<Vec<LineInfo<'_>, A>, Error> {
@@ -89,7 +79,7 @@ pub(crate) mod info {
         Ok(info)
     }
 
-    pub(crate) fn sort<'de, A: Allocator>(
+    pub(crate) fn sort<'de, A: std::alloc::Allocator>(
         info: &mut [LineInfo<'de>],
         alloc: A,
     ) -> Result<(), Error> {
@@ -416,7 +406,7 @@ pub(crate) mod identifier {
     use super::*;
 
     #[inline]
-    pub(crate) fn normalize_in<A: Allocator + Copy>(
+    pub(crate) fn normalize_in<A: std::alloc::Allocator + Copy>(
         identifier: &'static str,
         backing: &mut Vec<u8, A>,
     ) -> Result<(), Error> {
@@ -439,7 +429,6 @@ pub(crate) mod identifier {
 
 #[cfg(test)]
 mod test {
-    use http_alloc::prelude::*;
     use macro_util::prelude::*;
 
     use super::*;
@@ -456,7 +445,7 @@ mod test {
             \r\n\
         ";
 
-        let alloc = Arena::new(4096).unwrap();
+        let alloc = arena::Arena::new(4096).unwrap();
         let mut info = info::extract(&mut lines, &alloc).unwrap();
 
         // Field names are lower cased in place, values are left untouched.

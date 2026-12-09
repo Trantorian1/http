@@ -1,5 +1,3 @@
-use http_alloc::arena::Arena;
-
 use crate::prelude::*;
 
 pub(crate) const MAX_SIZE: usize = 16;
@@ -12,7 +10,7 @@ pub(crate) fn buffer_write_invariant_problem(n_write: usize, capacity: usize) {
     let mut stream = ByteStream::new(&mut stream_backing);
 
     let buffer_backing = [0; MAX_SIZE];
-    let arena = Arena::new(32 * KB).unwrap();
+    let arena = arena::Arena::new(32 * KB).unwrap();
     let mut buffer = BufferForWriting::pre_populate(&buffer_backing[..capacity], &arena);
 
     buffer
@@ -47,7 +45,7 @@ pub(crate) fn buffer_read_invariant_problem(
     let mut stream = ByteStream::any(&mut stream_backing, 0, n_read);
 
     let buffer_backing = [0; MAX_SIZE];
-    let arena = Arena::new(32 * KB).unwrap();
+    let arena = arena::Arena::new(32 * KB).unwrap();
     let mut buffer = BufferForReading::pre_populate(&buffer_backing[..capacity.get()], &arena);
 
     let res = buffer.read_in(&mut stream, |reader| reader.read(parser));

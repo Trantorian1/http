@@ -1,4 +1,3 @@
-use http_alloc::arena::Arena;
 use http_primitives::prelude::*;
 
 use crate::prelude::*;
@@ -8,7 +7,7 @@ pub struct Request<'buf, 'writer, W>
 where
     W: std::io::Write,
 {
-    arena: &'buf Arena,
+    arena: &'buf arena::Arena,
     buffer: BufferForWriting<'buf>,
     stream: &'writer mut W,
 }
@@ -18,7 +17,11 @@ where
     W: std::io::Write,
 {
     /// Creates a new request builder.
-    pub fn new(arena: &'buf Arena, buffer: BufferForWriting<'buf>, stream: &'writer mut W) -> Self {
+    pub fn new(
+        arena: &'buf arena::Arena,
+        buffer: BufferForWriting<'buf>,
+        stream: &'writer mut W,
+    ) -> Self {
         Self {
             arena,
             buffer,
@@ -70,7 +73,7 @@ pub struct RequestLine<'buf, 'payload, 'writer, W>
 where
     W: std::io::Write,
 {
-    arena: &'buf Arena,
+    arena: &'buf arena::Arena,
     buffer: BufferForWriting<'buf>,
     stream: &'writer mut W,
 
@@ -85,7 +88,11 @@ where
     /// Crates a new [`GET`] request line.
     ///
     /// [`GET`]: methods::GET
-    pub fn get(arena: &'buf Arena, buffer: BufferForWriting<'buf>, stream: &'writer mut W) -> Self {
+    pub fn get(
+        arena: &'buf arena::Arena,
+        buffer: BufferForWriting<'buf>,
+        stream: &'writer mut W,
+    ) -> Self {
         Self {
             arena,
             buffer,

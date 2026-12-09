@@ -1,16 +1,10 @@
 //! HTTP/1.1 server implementation.
 //!
 //! [`Server`]s are implemented as stateless message handlers: every [`Server::process`] call
-//! creates per-request buffers backed by the server's [`Arena`]. This makes it easy to spawn
+//! creates per-request buffers backed by the server's [`arena::Arena`]. This makes it easy to spawn
 //! instances across multiple threads for concurrent request handling without any form of locking
 //! or memory contention.
 
-#[cfg(feature = "nightly")]
-use std::vec::Vec;
-
-#[cfg(not(feature = "nightly"))]
-use allocator_api2::vec::Vec;
-use http_alloc::arena::Arena;
 use http_primitives::prelude::*;
 
 mod request;
@@ -29,7 +23,7 @@ pub use response::*;
 /// [`process`]: Self::process
 #[derive(Debug)]
 pub struct Server {
-    arena: Arena,
+    arena: arena::Arena,
 }
 
 impl Server {
@@ -40,7 +34,7 @@ impl Server {
     /// Returns an I/O error if the arena cannot be allocated.
     pub fn new(size: usize) -> Result<Self, std::io::Error> {
         Ok(Self {
-            arena: Arena::new(size)?,
+            arena: arena::Arena::new(size)?,
         })
     }
 
@@ -80,12 +74,12 @@ where
     RW: std::io::Read + std::io::Write,
 {
     stream: &'stream mut RW,
-    arena: &'buf Arena,
+    arena: &'buf arena::Arena,
     // WARNING: structs in Rust drop their fields in their order of declaration. Here, fields are
     // specifically declared in reverse-allocation order so that dropping them reclaims spent memory
     // at the head of the arena. DO NOT CHANGE THE ORDERING OF FIELDS HERE.
     buffer_response: BufferForWriting<'buf>,
-    buffer_url: Vec<u8, &'buf Arena>,
+    buffer_url: Vec<u8, &'buf arena::Arena>,
     buffer_request: BufferForReading<'buf>,
 }
 
