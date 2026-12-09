@@ -241,6 +241,8 @@ checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 name = "http_1"
 version = "0.0.1"
 dependencies = [
+ "allocator-api2",
+ "http_alloc",
  "http_primitives",
  "http_url",
  "lexical-core",
@@ -278,7 +280,9 @@ dependencies = [
 name = "http_primitives"
 version = "0.0.1"
 dependencies = [
+ "allocator-api2",
  "bolero",
+ "http_alloc",
  "macro_derive",
  "macro_util",
  "memchr",

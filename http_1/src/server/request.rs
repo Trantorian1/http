@@ -1,7 +1,15 @@
+#[cfg(feature = "nightly")]
+use std::vec::Vec;
+
+#[cfg(not(feature = "nightly"))]
+use allocator_api2::vec::Vec;
+use http_alloc::arena::Arena;
 use http_primitives::prelude::*;
 use http_url::prelude::*;
 
 use crate::prelude::*;
+
+const URL_CAPACITY: usize = 4 * KB;
 
 /// See [RFC9112], request line.
 ///
@@ -34,25 +42,23 @@ use crate::prelude::*;
 /// [Section 11.2]: https://datatracker.ietf.org/doc/html/rfc9112#request.smuggling
 /// [`ContentTooLarge`]: Status::ContentTooLarge
 /// [`process`]: Self::process
-pub struct Request<'buf, 'data, 'reader, R>
+pub struct Request<'buf, 'arena, 'reader, R>
 where
-    'data: 'buf,
     R: std::io::Read,
 {
-    buffer_request: &'buf mut BufferForReading<'data>,
-    buffer_url: &'buf mut [u8],
+    buffer_request: &'buf mut BufferForReading<'arena>,
+    buffer_url: &'buf mut Vec<u8, &'arena Arena>,
     stream: &'reader mut R,
 }
 
-impl<'buf, 'data, 'reader, R> Request<'buf, 'data, 'reader, R>
+impl<'buf, 'arena, 'reader, R> Request<'buf, 'arena, 'reader, R>
 where
-    'data: 'buf,
     R: std::io::Read,
 {
     /// Initializes a new [`Request`].
     pub fn new(
-        buffer_request: &'buf mut BufferForReading<'data>,
-        buffer_url: &'buf mut [u8],
+        buffer_request: &'buf mut BufferForReading<'arena>,
+        buffer_url: &'buf mut Vec<u8, &'arena Arena>,
         stream: &'reader mut R,
     ) -> Self {
         Self {
@@ -92,6 +98,13 @@ where
             unreachable!()
         };
 
+        // The joined URL is parsed into the url buffer, which is resized on demand: if the arena
+        // can no longer expand, the request is rejected.
+        self.buffer_url
+            .try_reserve_exact(URL_CAPACITY)
+            .map_err(|_| Status::ContentTooLarge)?;
+        self.buffer_url.resize(URL_CAPACITY, 0);
+
         let (target, errs) = match base.join(&self.buffer_request[target_range], self.buffer_url) {
             Ok(url) => url,
             Err(err) => {
@@ -114,9 +127,8 @@ where
     }
 }
 
-impl<'buf, 'data, R> std::fmt::Debug for Request<'buf, 'data, '_, R>
+impl<R> std::fmt::Debug for Request<'_, '_, '_, R>
 where
-    'data: 'buf,
     R: std::io::Read,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -128,7 +140,7 @@ where
 }
 
 /// Zero-copy [`Request`] fields.
-pub struct RequestInfo<'data> {
+pub struct RequestInfo<'buf> {
     /// See [RFC9112], method.
     ///
     /// > _"The method token indicates the request method to be performed on the target resource.
@@ -145,7 +157,7 @@ pub struct RequestInfo<'data> {
     /// [RFC9112]: https://datatracker.ietf.org/doc/html/rfc9112#name-method
     /// [Section 9]: https://www.rfc-editor.org/rfc/rfc9110#section-9
     /// [\[HTTP\]]: https://datatracker.ietf.org/doc/html/rfc9110
-    pub method: &'data [u8],
+    pub method: &'buf [u8],
 
     /// See [RFC9112], request target.
     ///
@@ -177,7 +189,7 @@ pub struct RequestInfo<'data> {
     ///
     /// [RFC9112]: https://datatracker.ietf.org/doc/html/rfc9112#section-3.2
     /// [`400`]: Status::BadRequest
-    pub target: Url<'data>,
+    pub target: Url<'buf>,
 }
 
 impl std::fmt::Debug for RequestInfo<'_> {

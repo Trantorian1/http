@@ -1,43 +1,46 @@
+use http_alloc::arena::Arena;
 use http_primitives::prelude::*;
 
 use crate::prelude::*;
 
 /// A [`Client`] request to be sent out to an HTTP/1.1 [Server].
-pub struct Request<'buf, 'data, 'stream, W>
+pub struct Request<'buf, 'writer, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
-    buffer: &'buf mut BufferForWriting<'data>,
-    stream: &'stream mut W,
+    arena: &'buf Arena,
+    buffer: BufferForWriting<'buf>,
+    stream: &'writer mut W,
 }
 
-impl<'buf, 'data, 'writer, W> Request<'buf, 'data, 'writer, W>
+impl<'buf, 'writer, W> Request<'buf, 'writer, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
     /// Creates a new request builder.
-    pub fn new(buffer: &'buf mut BufferForWriting<'data>, stream: &'writer mut W) -> Self {
-        Self { buffer, stream }
+    pub fn new(arena: &'buf Arena, buffer: BufferForWriting<'buf>, stream: &'writer mut W) -> Self {
+        Self {
+            arena,
+            buffer,
+            stream,
+        }
     }
 
     /// Creates a new [`GET`] [`RequestLine`].
     ///
     /// [`GET`]: methods::GET
     #[must_use]
-    pub fn get<'inner>(self) -> RequestLine<'buf, 'data, 'inner, 'writer, W> {
-        RequestLine::get(self.buffer, self.stream)
+    pub fn get<'payload>(self) -> RequestLine<'buf, 'payload, 'writer, W> {
+        RequestLine::get(self.arena, self.buffer, self.stream)
     }
 }
 
-impl<'buf, 'data, W> std::fmt::Debug for Request<'buf, 'data, '_, W>
+impl<W> std::fmt::Debug for Request<'_, '_, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RequestHandle")
+        f.debug_struct("Request")
             .field("buffer", &self.buffer)
             .finish()
     }
@@ -45,8 +48,8 @@ where
 
 /// See [RFC9112], request line.
 ///
-/// > _"A request-line begins with a method token, followed by a single space (SP), the
-/// > request-target, and another single space (SP), and ends with the protocol version."_
+/// > _"A request-line begins with a method token, followed by a single space (SP), the request
+/// > target, and another single space (SP), and ends with the protocol version."_
 /// >
 /// > ```text
 /// > request-line   = method SP request-target SP HTTP-version
@@ -61,36 +64,30 @@ where
 /// > recipients of the message and each has its own unique interpretation of robustness (see
 /// > [Section 11.2])."_
 ///
-/// # Drop
-///
-/// This struct will [`clear`] the backing buffer on drop to ensure future [`Request`]s cannot read
-/// past data.
-///
 /// [RFC9112]: https://datatracker.ietf.org/doc/html/rfc9112#name-request-line
 /// [Section 11.2]: https://datatracker.ietf.org/doc/html/rfc9112#request.smuggling
-/// [`clear`]: http_primitives::Buffer::clear
-pub struct RequestLine<'buf, 'data, 'payload, 'writer, W>
+pub struct RequestLine<'buf, 'payload, 'writer, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
-    buffer: &'buf mut BufferForWriting<'data>,
+    arena: &'buf Arena,
+    buffer: BufferForWriting<'buf>,
     stream: &'writer mut W,
 
-    method: &'payload [u8],
+    method: &'static [u8],
     target: &'payload [u8],
 }
 
-impl<'buf, 'data, 'payload, 'writer, W> RequestLine<'buf, 'data, 'payload, 'writer, W>
+impl<'buf, 'payload, 'writer, W> RequestLine<'buf, 'payload, 'writer, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
     /// Crates a new [`GET`] request line.
     ///
     /// [`GET`]: methods::GET
-    pub fn get(buffer: &'buf mut BufferForWriting<'data>, stream: &'writer mut W) -> Self {
+    pub fn get(arena: &'buf Arena, buffer: BufferForWriting<'buf>, stream: &'writer mut W) -> Self {
         Self {
+            arena,
             buffer,
             stream,
 
@@ -116,7 +113,8 @@ where
     /// # Errors
     ///
     /// Errors in case writing to the underlying stream fails.
-    pub fn send(self) -> std::io::Result<()> {
+    #[allow(clippy::missing_panics_doc)]
+    pub fn send(mut self) -> std::io::Result<()> {
         self.buffer.write_out(self.stream, |writer| {
             writer.write(self.method)?;
             writer.write(SP)?;
@@ -126,23 +124,22 @@ where
             writer.write(CRLF)?;
             writer.write(CRLF)?;
             Ok(())
-        })
+        })?;
+
+        // Reclaim the per-request buffer so the arena can pop it back off its head.
+        drop(self.buffer);
+
+        assert!(
+            self.arena.is_empty(),
+            "arena failed to reclaim request memory"
+        );
+
+        Ok(())
     }
 }
 
-impl<'buf, 'data, W> Drop for RequestLine<'buf, 'data, '_, '_, W>
+impl<W> std::fmt::Debug for RequestLine<'_, '_, '_, W>
 where
-    'data: 'buf,
-    W: std::io::Write,
-{
-    fn drop(&mut self) {
-        self.buffer.clear();
-    }
-}
-
-impl<'buf, 'data, W> std::fmt::Debug for RequestLine<'buf, 'data, '_, '_, W>
-where
-    'data: 'buf,
     W: std::io::Write,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -23,12 +23,11 @@ use crate::prelude::*;
 ///
 /// [RFC9112]: https://datatracker.ietf.org/doc/html/rfc9112#section-2.1
 /// [RFC5322]: https://datatracker.ietf.org/doc/html/rfc5322
-pub struct Response<'buf, 'data, W>
+pub struct Response<'buf, 'arena, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
-    buffer: &'buf mut BufferForWriting<'data>,
+    buffer: &'buf mut BufferForWriting<'arena>,
     stream: &'buf mut W,
 
     // content
@@ -38,13 +37,12 @@ where
     status: Status,
 }
 
-impl<'buf, 'data, W> Response<'buf, 'data, W>
+impl<'buf, 'arena, W> Response<'buf, 'arena, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
     /// Initializes a new [`Response`]
-    pub fn new(buffer: &'buf mut BufferForWriting<'data>, stream: &'buf mut W) -> Self {
+    pub fn new(buffer: &'buf mut BufferForWriting<'arena>, stream: &'buf mut W) -> Self {
         Self {
             stream,
             status: Status::default(),
@@ -63,6 +61,7 @@ where
         self
     }
 
+    /// Sets the response content type and content.
     #[must_use]
     pub fn with_content(mut self, content_type: &'static [u8], content: &'buf [u8]) -> Self {
         self.content_type = content_type;
@@ -94,11 +93,11 @@ where
                 writer.write(self.content_type)?;
                 writer.write(CRLF)?;
 
-                let mut itoa = itoa::Buffer::new();
-                let content_length = itoa.format(self.content.len());
+                let mut digits = [0u8; lexical_core::BUFFER_SIZE];
+                let content_length = lexical_core::write(self.content.len(), &mut digits);
 
                 writer.write(headers::CONTENT_LENGTH)?;
-                writer.write(content_length.as_bytes())?;
+                writer.write(content_length)?;
                 writer.write(CRLF)?;
 
                 writer.write(CRLF)?;
@@ -113,21 +112,8 @@ where
     }
 }
 
-// impl<'buf, 'data, W> Drop for Response<'buf, 'data, '_, W>
-// where
-//     'data: 'buf,
-//     W: std::io::Write,
-// {
-//     fn drop(&mut self) {
-//         // Clears the buffer once we are done processing the request, that way data cannot be
-//         // read by future calls if ever we mess up indexing in our `Buffer` implementation.
-//         self.buffer.clear();
-//     }
-// }
-
-impl<'buf, 'data, W> std::fmt::Debug for Response<'buf, 'data, W>
+impl<W> std::fmt::Debug for Response<'_, '_, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

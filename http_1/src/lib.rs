@@ -1,5 +1,5 @@
 //! A simple HTTP/1.1 server, with a focus on zero-copy deserialization and predictable behavior via
-//! stack-based allocations and a deterministic implementation.
+//! arena-backed per-request buffers and a deterministic implementation.
 //!
 //! Based off Codecrafter's [build your own HTTP server].
 //!
@@ -7,6 +7,8 @@
 //!
 //! [build your own HTTP server]: https://app.codecrafters.io/courses/http-server/overview
 //! [RFC9112]: https://datatracker.ietf.org/doc/html/rfc9112
+
+#![cfg_attr(feature = "nightly", feature(allocator_api))]
 
 pub mod client;
 pub mod content;

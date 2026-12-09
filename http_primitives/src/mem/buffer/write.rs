@@ -7,30 +7,32 @@ pub struct WriteOut;
 /// to push to a given [`Writer`] while handling flushing and other buffering operations.
 ///
 /// [`Writer`]: std::io::Write
-pub struct BufWriter<'buf, 'data, 'writer, W>
+pub struct BufWriter<'buf, 'arena, 'writer, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
-    buffer: &'buf mut BufferForWriting<'data>,
+    buffer: &'buf mut BufferForWriting<'arena>,
     writer: &'writer mut W,
 }
 
-impl<'data> Buffer<'data, WriteOut> {
+impl<'arena> Buffer<'arena, WriteOut> {
     /// Writes out a set of bytes to a [`Writer`], guaranteeing proper flushing. See [`BufWriter`]
     /// for a list of available writing methods.
     ///
     /// # Errors
     ///
-    /// Errors if the underlying writer returns an [`io::Error`] during flushing.
+    /// Errors if the underlying writer returns an [`io::Error`] during flushing, or if the buffer
+    /// can neither be expanded nor partitioned with the capacity it still has.
     ///
     /// # Examples
     ///
     /// ```rust
+    /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
+    /// # use http_alloc::arena::Arena;
     /// #
-    /// # let mut backing_buffer = [0; 8 * KB];
-    /// # let mut buffer = BufferForWriting::new(&mut backing_buffer);
+    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// # let mut buffer = BufferForWriting::new(&arena);
     /// #
     /// # let mut backing_stream = [0; 8 * KB];
     /// # let mut stream = ByteStream::new(&mut backing_stream);
@@ -40,56 +42,69 @@ impl<'data> Buffer<'data, WriteOut> {
     ///
     /// [`Writer`]: std::io::Write
     /// [`io::Error`]: std::io::Error
-    pub fn write_out<'buf, 'writer, W: std::io::Write>(
+    pub fn write_out<'buf, 'writer, W>(
         &'buf mut self,
         writer: &'writer mut W,
-        apply_writes: impl FnOnce(&mut BufWriter<'buf, 'data, 'writer, W>) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
+        apply_writes: impl FnOnce(&mut BufWriter<'buf, 'arena, 'writer, W>) -> std::io::Result<()>,
+    ) -> std::io::Result<()>
+    where
+        W: std::io::Write,
+    {
         // Make sure we are not re-using data from previous requests/responses.
         self.clear();
 
         let mut buf_writer = BufWriter::new(self, writer);
-        apply_writes(&mut buf_writer)?;
-        buf_writer.flush()
+        let applied = apply_writes(&mut buf_writer);
+
+        // Flush unconditionally: even if the writes failed, we must not silently drop any bytes
+        // which made it into the buffer.
+        let flushed = buf_writer.flush();
+
+        // Prefer the writes error (the root cause) when both fail.
+        applied?;
+
+        flushed
     }
 
     /// Appends data to the [`Buffer`], returning any bytes which could not be written. If this
     /// happens the buffer will have to be manually flushed.
-    fn append_to<'b>(&mut self, data: &'b [u8]) -> &'b [u8] {
+    fn append_to<'b>(&mut self, data: &'b [u8]) -> Result<&'b [u8], std::io::Error> {
         let index_start = self.window.end;
-        let index_stop = self.window.end + data.len();
-        let capacity = self.capacity();
+        let index_stop = index_start + data.len();
 
-        if index_stop < capacity {
-            // Buffer is large enough to fit all of `data`, copy it in.
+        if index_stop > self.backing.len() && self.grow(index_stop).is_err() {
+            // The buffer could not be expanded: partition the write with whatever capacity
+            // remains.
+            let available_space = self.backing.len() - index_start;
 
-            self.backing[index_start..index_stop].copy_from_slice(data);
-            self.window.end += data.len();
-
-            &data[0..0]
-        } else {
-            // Too little free space, `data` will have to be partitioned and flushed in parts.
-
-            let available_space = capacity - index_start;
+            if available_space == 0 {
+                return Err(std::io::Error::other(
+                    "buffer growth failed and no capacity remains to partition a write",
+                ));
+            }
 
             self.backing[index_start..].copy_from_slice(&data[..available_space]);
-            self.window.end = capacity;
+            self.window.end = self.backing.len();
 
-            &data[available_space..]
+            return Ok(&data[available_space..]);
         }
+
+        self.backing[index_start..index_stop].copy_from_slice(data);
+        self.window.end = index_stop;
+
+        Ok(&data[0..0])
     }
 }
 
-impl<'buf, 'data, 'writer, W> BufWriter<'buf, 'data, 'writer, W>
+impl<'buf, 'arena, 'writer, W> BufWriter<'buf, 'arena, 'writer, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
     /// New [`BufWriter`]s cannot be created by the user: they are only exposed by [`write_out`] as
     /// a safe writing interface.
     ///
     /// [`write_out`]: Buffer::write_out
-    pub(crate) fn new(buffer: &'buf mut BufferForWriting<'data>, writer: &'writer mut W) -> Self {
+    pub(crate) fn new(buffer: &'buf mut BufferForWriting<'arena>, writer: &'writer mut W) -> Self {
         Self { buffer, writer }
     }
 
@@ -102,10 +117,12 @@ where
     /// # Examples
     ///
     /// ```rust
+    /// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
     /// # use http_primitives::prelude::*;
+    /// # use http_alloc::arena::Arena;
     /// #
-    /// # let mut backing_buffer = [0; 8 * KB];
-    /// # let mut buffer = BufferForWriting::new(&mut backing_buffer);
+    /// # let arena = Arena::new(64 * KB).unwrap();
+    /// # let mut buffer = BufferForWriting::new(&arena);
     /// #
     /// # let mut backing_stream = [0; 8 * KB];
     /// # let mut stream = ByteStream::new(&mut backing_stream);
@@ -120,7 +137,7 @@ where
     /// [`io::Error`]: std::io::Error
     pub fn write(&mut self, mut data: &[u8]) -> std::io::Result<()> {
         loop {
-            data = self.buffer.append_to(data);
+            data = self.buffer.append_to(data)?;
 
             if data.is_empty() {
                 break Ok(());
@@ -136,9 +153,8 @@ where
     }
 }
 
-impl<'buf, 'data, W> std::fmt::Debug for BufWriter<'buf, 'data, '_, W>
+impl<W> std::fmt::Debug for BufWriter<'_, '_, '_, W>
 where
-    'data: 'buf,
     W: std::io::Write,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -164,7 +180,7 @@ mod validate {
         let generator = (
             // Number of bytes to write
             bolero::produce::<usize>().with().bounds(..MAX_SIZE),
-            // Write buffer capacity, cannot be 0
+            // Initial write buffer capacity, cannot be 0
             bolero::produce::<usize>().with().bounds(1..MAX_SIZE),
         );
 

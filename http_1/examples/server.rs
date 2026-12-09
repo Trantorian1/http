@@ -33,15 +33,7 @@ fn main() {
     let listener = std::net::TcpListener::bind(ADDRESS).unwrap();
     tracing::info!("Listening on {ADDRESS}");
 
-    let mut global_buffer_request = vec![0; 16 * KB].into_boxed_slice();
-    let mut global_buffer_response = vec![0; 64 * KB].into_boxed_slice();
-    let mut global_buffer_url = vec![0; 4 * KB].into_boxed_slice();
-
-    let mut server = Server::new(
-        &mut global_buffer_request,
-        &mut global_buffer_response,
-        &mut global_buffer_url,
-    );
+    let mut server = Server::new(96 * KB).unwrap();
 
     // == Main TCP data loop =======================================================================
 

@@ -8,10 +8,15 @@ metadata.workspace = true
 [lints]
 workspace = true
 
+[features]
+nightly = []
+
 [dependencies]
 memchr.workspace = true
 macro_util.workspace = true
 macro_derive.workspace = true
+allocator-api2.workspace = true
+http_alloc.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true

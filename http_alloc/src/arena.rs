@@ -3,6 +3,7 @@
 //! # Example
 //!
 //! ```rust
+//! # #![cfg_attr(feature = "nightly", feature(allocator_api))]
 //! # #[cfg(feature = "nightly")]
 //! # use std::alloc::AllocError;
 //! # #[cfg(feature = "nightly")]
@@ -66,6 +67,7 @@ use allocator_api2::alloc::Allocator;
 /// would otherwise pollute the arena with copies of their contents on each subsequent growth.
 ///
 /// ```rust
+/// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
 /// # #[cfg(feature = "nightly")]
 /// # use std::alloc::AllocError;
 /// # #[cfg(feature = "nightly")]
@@ -117,6 +119,7 @@ use allocator_api2::alloc::Allocator;
 /// shrunk is at the head of the arena.
 ///
 /// ```rust
+/// # #![cfg_attr(feature = "nightly", feature(allocator_api))]
 /// # #[cfg(feature = "nightly")]
 /// # use std::alloc::AllocError;
 /// # #[cfg(feature = "nightly")]
@@ -198,6 +201,13 @@ impl Arena {
     /// Returns the total amount of memory the arena has access to.
     pub fn capacity(&self) -> usize {
         self.alloc.len()
+    }
+
+    /// Returns `true` if no outstanding allocations remain, i.e. the head has returned to the
+    /// arena's original position.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.head.get().addr().get() == self.alloc.as_range().start
     }
 
     /// # Panics
@@ -377,7 +387,7 @@ unsafe impl Allocator for Arena {
                 .cast::<u8>()
                 .add(old_layout.size())
                 .as_ptr()
-                .write_bytes(0, ptr_new.len() - old_layout.size())
+                .write_bytes(0, ptr_new.len() - old_layout.size());
         };
 
         Ok(ptr_new)
@@ -784,6 +794,7 @@ mod test {
         // Initially allocated data is written to as a slice.
 
         {
+            // SAFETY: `ptr_1` was allocated with `layout_1`, which covers 4 bytes.
             let data = unsafe { std::slice::from_raw_parts_mut(ptr_1.as_ptr(), 4) };
 
             data[0] = 0;
@@ -795,11 +806,13 @@ mod test {
         }
 
         let layout_2 = std::alloc::Layout::array::<u8>(8).unwrap();
+        // SAFETY: `ptr_1` was allocated with `layout_1`, a valid prefix of `layout_2`.
         let ptr_2 = unsafe { arena.grow_zeroed(ptr_1, layout_1, layout_2).unwrap() };
 
         // Subsequent calls to `grow_zeroed` should not overwrite past data.
 
         {
+            // SAFETY: `ptr_2` is a valid allocation of at least 8 bytes.
             let data = unsafe { std::slice::from_raw_parts(ptr_2.as_ptr().cast::<u8>(), 8) };
 
             assert_eq!(data, [0, 1, 2, 3, 0, 0, 0, 0]);
@@ -832,6 +845,42 @@ mod test {
         assert_eq!(vec.capacity(), 4);
 
         assert_matches!(vec.try_reserve(arena.capacity() + 1), Err(_));
+    }
+
+    #[test]
+    fn alloc_is_empty_lifecycle() {
+        let arena = Arena::new(64).unwrap();
+
+        assert!(arena.is_empty());
+
+        let layout = std::alloc::Layout::new::<u8>();
+        let ptr = arena.allocate(layout).unwrap().cast::<u8>();
+
+        assert!(!arena.is_empty());
+
+        // SAFETY: `ptr` was allocated by the arena with `layout`.
+        unsafe { arena.deallocate(ptr, layout) };
+
+        assert!(arena.is_empty());
+    }
+
+    #[test]
+    fn alloc_is_empty_non_lifo_free() {
+        let arena = Arena::new(64).unwrap();
+
+        let layout = std::alloc::Layout::new::<u8>();
+        let (first, second) = (
+            arena.allocate(layout).unwrap().cast::<u8>(),
+            arena.allocate(layout).unwrap().cast::<u8>(),
+        );
+
+        // SAFETY: freeing `first` non-LIFO leaves it outstanding, so the arena never empties
+        unsafe { arena.deallocate(first, layout) };
+        assert!(!arena.is_empty());
+
+        // SAFETY: `second` is the head allocation, allocated with `layout`.
+        unsafe { arena.deallocate(second, layout) };
+        assert!(!arena.is_empty());
     }
 }
 

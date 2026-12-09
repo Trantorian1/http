@@ -1,5 +1,7 @@
 //! Shared HTTP primitives.
 
+#![cfg_attr(feature = "nightly", feature(allocator_api))]
+
 pub mod mem;
 pub mod size;
 pub mod status;
